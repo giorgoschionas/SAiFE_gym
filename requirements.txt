@@ -10,6 +10,7 @@ pandas==2.2.3
 stable-baselines3==2.7.1
 torch==2.10.0
 cloudpickle==3.1.1
+filelock==3.24.3
 tqdm==4.67.1
 
 # Testing

@@ -14,7 +14,7 @@ and measures how often the best sampled half-widths strictly increase.
 | `sbatch hpc/sbatch_background_liquidity_sweep.sh` | Background liquidity falls from 50,000 to 10,000 at fixed midprice volatility 0.07. [Liquidity width grid](../experiments/wider-positions-drivers/background-liquidity/width_grid_11553706.csv) |
 | `sbatch hpc/sbatch_fine_volatility_sweep.sh` | Midprice volatility rises from 0.030 to 0.050 at fixed background liquidity 30,000. [Volatility width grid](../experiments/wider-positions-drivers/volatility/fine_grid_11552634.csv) |
 
-To resume either periodic job, set `OUTPUT_DIR` to its original run directory and resubmit the same script. The job reuses completed batches.
+To resume either periodic job, set `OUTPUT_DIR` to its original run directory and resubmit the same script. The job reuses completed batches. If another sweep is still writing there, the new job exits before processing any batches.
 
 ## Private cluster settings
 

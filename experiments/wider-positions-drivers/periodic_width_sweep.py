@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import csv
 from datetime import datetime, timezone
 from itertools import groupby, product, repeat
@@ -25,6 +25,25 @@ LIQUIDITY_WIDTHS = (5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 85, 100, 
 PATH_FIELDS = ("sigma", "background_liquidity", "half_width_ticks", "episode_seed", "path", "pnl")
 # The environment uses the episode seed and offsets through +4 for its component RNGs.
 BATCH_SEED_STRIDE = 10
+
+
+@contextmanager
+def lock_run_directory(directory, *, resume=False):
+    from filelock import FileLock, Timeout
+
+    directory.mkdir(parents=True, exist_ok=True)
+    lock_path = directory / ".sweep.lock"
+    lock = FileLock(lock_path)
+    try:
+        lock.acquire(timeout=0)
+    except Timeout as exc:
+        raise RuntimeError(f"A sweep is already running in {directory}") from exc
+    try:
+        if not resume and any(entry != lock_path for entry in directory.iterdir()):
+            raise FileExistsError(f"Output directory is not empty: {directory}. Choose a fresh run directory.")
+        yield
+    finally:
+        lock.release()
 
 
 def sweep_defaults(driver):
@@ -236,7 +255,7 @@ def main():
     parser.add_argument("--seed-stride", type=int, default=BATCH_SEED_STRIDE,
                         help="Gap between batch seeds (default 10). Use 1 to replay the historical CARA seeds.")
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--output-dir", type=Path, help="New or empty directory for this run")
     args = parser.parse_args()
     config, levels, widths, episodes = sweep_defaults(args.driver)
     levels = sorted(set(args.levels or levels), reverse=args.driver == "background-liquidity")
@@ -257,8 +276,7 @@ def main():
         parser.error("episodes, paths per episode and workers must be positive, and seed nonnegative")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     directory = args.output_dir or REPO / "experiments/results/periodic_widths" / args.driver / stamp
-    directory.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=directory) as temporary:
+    with lock_run_directory(directory), TemporaryDirectory(dir=directory) as temporary:
         work = Path(temporary)
         rows = simulate(args.driver, config, levels, widths, args.workers, work)
         (work / "config.json").write_text(json.dumps({

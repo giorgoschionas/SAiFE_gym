@@ -119,8 +119,8 @@ def run(directory, workers, driver="volatility"):
     settings = {"base_environment": config, periodic.PARAMETERS[driver]: levels, "half_width_ticks": list(widths),
                 "batch_seeds": list(BATCH_SEEDS), "policy": "PeriodicRebalanceAgent", "objective": "mean_net_pnl"}
     batches = directory / "batches"
-    batches.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=directory) as scratch:
+    with periodic.lock_run_directory(directory, resume=True), TemporaryDirectory(dir=directory) as scratch:
+        batches.mkdir(exist_ok=True)
         work = Path(scratch)
         config_path = directory / "config.json"
         if config_path.exists():

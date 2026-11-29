@@ -3,6 +3,7 @@
 import csv
 from importlib import import_module
 from itertools import product
+import sys
 
 import numpy as np
 import pytest
@@ -10,6 +11,19 @@ import pytest
 from experiments import sweep_dense_exponential_width as rollout
 
 sweep = import_module("experiments.wider-positions-drivers.periodic_width_sweep")
+
+
+def test_standalone_preserves_existing_run(tmp_path, monkeypatch):
+    originals = {"config.json": b'{"driver": "volatility"}', "width_grid.csv": b"previous grid\n",
+                 "batch_peaks.csv": b"previous batch summary\n"}
+    for name, content in originals.items():
+        (tmp_path / name).write_bytes(content)
+    monkeypatch.setattr(sys, "argv", ["periodic_width_sweep.py", "risk-aversion", "--output-dir", str(tmp_path)])
+    monkeypatch.setattr(sweep, "simulate", lambda *args: pytest.fail("started simulation in an existing run"))
+
+    with pytest.raises(FileExistsError, match="not empty"):
+        sweep.main()
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name != ".sweep.lock"} == originals
 
 
 @pytest.mark.parametrize("driver", ["volatility", "background-liquidity", "risk-aversion"])
