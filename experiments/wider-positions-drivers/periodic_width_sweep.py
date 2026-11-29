@@ -93,14 +93,46 @@ def write_grid(path, rows):
         writer.writerows(rows)
 
 
+def plot_payoff_panel(ax, driver, rows):
+    """Draw the sampled payoffs and return their peaks for the width-selection panel."""
+    import matplotlib.pyplot as plt
+
+    titles = {"volatility": "Midprice volatility", "background-liquidity": "Background liquidity",
+              "risk-aversion": "CARA risk aversion"}
+    peaks = []
+    groups = list(curves(rows))
+    for index, (level, curve) in enumerate(groups):
+        color = plt.get_cmap("viridis")(0.08 + 0.77 * index / max(1, len(groups) - 1))
+        label = f"{level:,.0f}" if driver == "background-liquidity" and level.is_integer() else f"{level:g}"
+        risk_neutral = driver == "risk-aversion" and level == 0
+        if risk_neutral:
+            label = "0 (mean PnL)"
+            color = "#343a43"
+        ax.plot([r["half_width_ticks"] for r in curve], [objective(r) for r in curve],
+                marker=".", linestyle="--" if risk_neutral else "-", color=color,
+                markersize=4, linewidth=1.6, label=label)
+        best = next(r for r in curve if r["peak"])
+        width = best["half_width_ticks"]
+        marker = dict(marker="D" if best["peak"] == "interior" else "s", color=color,
+                      markeredgecolor="#202a32", markersize=7, markeredgewidth=0.9, zorder=3)
+        ax.plot(width, objective(best), **marker)
+        peaks.append((level, width, marker))
+    ax.set(title=titles[driver], xlabel="Position half-width (ticks)",
+           ylabel="Certainty-equivalent PnL (token1)" if driver == "risk-aversion" else "Mean net PnL (token1)")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.19), frameon=False, ncols=min(3, len(groups)),
+              fontsize=9, columnspacing=1.1, handlelength=1.6)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.grid(axis="y", alpha=0.19)
+    ax.margins(x=0.045)
+    return peaks
+
+
 def plot_widths(grids, filename):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.ticker import MaxNLocator
 
-    titles = {"volatility": "Midprice volatility", "background-liquidity": "Background liquidity",
-              "risk-aversion": "CARA risk aversion"}
     labels = {"volatility": "Midprice volatility (σ)", "background-liquidity": "Liquidity per tick interval",
               "risk-aversion": "Risk aversion (1/token1)"}
     if len(grids) == 1:
@@ -111,31 +143,10 @@ def plot_widths(grids, filename):
         axis_pairs = axes.T
 
     for (driver, rows), (payoff_ax, width_ax) in zip(grids.items(), axis_pairs):
-        groups = list(curves(rows))
-        levels, widths = [], []
-        for index, (level, curve) in enumerate(groups):
-            color = plt.get_cmap("viridis")(0.08 + 0.77 * index / max(1, len(groups) - 1))
-            label = f"{level:,.0f}" if driver == "background-liquidity" and level.is_integer() else f"{level:g}"
-            risk_neutral = driver == "risk-aversion" and level == 0
-            if risk_neutral:
-                label = "0 (mean PnL)"
-                color = "#343a43"
-            payoff_ax.plot([r["half_width_ticks"] for r in curve], [objective(r) for r in curve],
-                           marker=".", linestyle="--" if risk_neutral else "-", color=color,
-                           markersize=4, linewidth=1.6, label=label)
-            best = next(r for r in curve if r["peak"])
-            width = best["half_width_ticks"]
-            levels.append(level)
-            widths.append(width)
-            marker = "D" if best["peak"] == "interior" else "s"
-            for ax, x, y in ((payoff_ax, width, objective(best)), (width_ax, level, width)):
-                ax.plot(x, y, marker=marker, color=color, markeredgecolor="#202a32",
-                        markersize=7, markeredgewidth=0.9, zorder=3)
-        payoff_ax.set(title=titles[driver], xlabel="Position half-width (ticks)",
-                      ylabel=("Certainty-equivalent PnL (token1)" if driver == "risk-aversion"
-                              else "Mean net PnL (token1)"))
-        payoff_ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.19), frameon=False,
-                         ncols=min(3, len(groups)), fontsize=9, columnspacing=1.1, handlelength=1.6)
+        peaks = plot_payoff_panel(payoff_ax, driver, rows)
+        levels, widths, _ = zip(*peaks)
+        for level, width, marker in peaks:
+            width_ax.plot(level, width, **marker)
         width_ax.plot(levels, widths, color="#65727b", linewidth=1.2, zorder=1)
         width_ax.set(xlabel=labels[driver], ylabel="Best sampled half-width (ticks)")
         if len(set(widths)) <= 8:
@@ -144,13 +155,12 @@ def plot_widths(grids, filename):
             width_ax.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
         if driver == "background-liquidity":
             width_ax.invert_xaxis()
-        if len(groups) <= 5:
+        if len(levels) <= 5:
             width_ax.set_xticks(levels, [f"{v:g}" if driver != "background-liquidity"
                                          else f"{v / 1000:g}k" for v in levels])
-        for ax in (payoff_ax, width_ax):
-            ax.spines[["top", "right"]].set_visible(False)
-            ax.grid(axis="y", alpha=0.19)
-            ax.margins(x=0.045)
+        width_ax.spines[["top", "right"]].set_visible(False)
+        width_ax.grid(axis="y", alpha=0.19)
+        width_ax.margins(x=0.045)
     fig.suptitle("Periodic LP payoff and best sampled position width", fontsize=15)
     fig.savefig(filename, dpi=180)
     if len(grids) > 1:
