@@ -15,7 +15,7 @@ else:
     import periodic_width_sweep as periodic
 
 
-SIGMAS = (0.030, 0.035, 0.040, 0.045, 0.050)
+SIGMAS = periodic.VOLATILITY_LEVELS
 WIDTHS = tuple(range(10, 36))
 BATCH_SEEDS = tuple(200042 + periodic.BATCH_SEED_STRIDE * i for i in range(20))
 PATHS_PER_BATCH = 100

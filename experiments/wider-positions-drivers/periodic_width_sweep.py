@@ -15,16 +15,11 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-SNAPSHOTS = {
-    "volatility": HERE / "volatility/fixed-width-bg30000",
-    "background-liquidity": HERE / "background-liquidity/fixed-width",
-    "risk-aversion": HERE / "risk-aversion/cara",
-}
 PARAMETERS = {
     "volatility": "sigma", "background-liquidity": "background_liquidity",
     "risk-aversion": "risk_aversion",
 }
-EXTRA_LIQUIDITY_WIDTHS = (1, 3, 55, 60, 70, 85, 100)
+VOLATILITY_LEVELS = (0.030, 0.035, 0.040, 0.045, 0.050)
 LIQUIDITY_LEVELS = (50_000, 40_000, 30_000, 20_000, 10_000)
 LIQUIDITY_WIDTHS = (5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 85, 100, 125, 150)
 PATH_FIELDS = ("sigma", "background_liquidity", "half_width_ticks", "episode_seed", "path", "pnl")
@@ -34,17 +29,15 @@ BATCH_SEED_STRIDE = 10
 
 def sweep_defaults(driver):
     """Use the market, cadence and sample sizes of the recorded periodic runs."""
-    directory = SNAPSHOTS[driver]
     if driver == "risk-aversion":
-        source = json.loads((directory / "config.json").read_text())
+        source = json.loads((HERE / "risk-aversion/cara/config.json").read_text())
         config = source["trainer_configuration"]
         experiment = source["experiment"]
         return config, experiment["risk_aversion_values"], experiment["half_widths"], config["n_eval_episodes"]
-    source = json.loads((directory / "summary.json").read_text())
-    config = next(iter(source["configurations"].values()))
+    config = json.loads((HERE / driver / "environment.json").read_text())
     if driver == "volatility":
-        return config, source["sigma_values"], source["half_widths"], 1
-    return source["configurations"][str(LIQUIDITY_LEVELS[0])], LIQUIDITY_LEVELS, LIQUIDITY_WIDTHS, 1
+        return config, VOLATILITY_LEVELS, (2, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50), 1
+    return config, LIQUIDITY_LEVELS, LIQUIDITY_WIDTHS, 1
 
 
 def grid_row(driver, level, width, n_paths, mean_pnl, ce="", bootstrap_fraction=""):
@@ -234,7 +227,7 @@ def simulate(driver, config, levels, widths, workers, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("driver", choices=SNAPSHOTS)
+    parser.add_argument("driver", choices=PARAMETERS)
     parser.add_argument("--levels", type=float, nargs="+", help="Values of the selected driver")
     parser.add_argument("--half-widths", type=int, nargs="+", help="Symmetric offsets in ticks")
     parser.add_argument("--episodes", type=int, help="Vectorized batches per market and width")
