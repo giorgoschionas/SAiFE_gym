@@ -15,8 +15,8 @@ preferences. [Vector figure](payoff_curves.pdf)
 
 | Driver | What happens to the periodic LP? |
 | --- | --- |
-| Higher midprice volatility | As σ rises from 0.030 to 0.050 in steps of 0.005, the pooled peaks move through **17, 20, 22, 24 and 25 ticks**. The tops are broad. At σ = 0.040, the ±22 policy beats ±21 by just 0.019 token1 on average. [Fine volatility grid, HPC job 11552634](volatility/fine_grid_11552634.csv) |
-| Less background liquidity | At 50,000, 40,000, 30,000, 20,000 and 10,000 liquidity per tick, the pilot peaks at **15, 25, 40, 60 and 85 ticks**. Even in the shallowest pool, widening beyond the peak costs PnL. [Liquidity pilot grid, seed 100042](background-liquidity/pilot_grid_100042.csv) |
+| Higher midprice volatility | As σ rises from 0.030 to 0.050 in steps of 0.005, the pooled peaks move through **17, 20, 22, 24 and 25 ticks**. The tops are broad. At σ = 0.040, the ±22 policy beats ±21 by just 0.019 token1 on average. |
+| Less background liquidity | At 50,000, 40,000, 30,000, 20,000 and 10,000 liquidity per tick, the pilot peaks at **15, 25, 40, 60 and 85 ticks**. Even in the shallowest pool, widening beyond the peak costs PnL.  |
 | Greater CARA risk aversion | At a fixed width, changing risk aversion leaves the simulated PnLs identical. The certainty-equivalent curves put more weight on losses as risk aversion increases. The preferred half-width moves from **50 ticks** at zero risk aversion to **100 ticks** at 0.1 per token1. [CARA results](risk-aversion/README.md) |
 
 ## What each curve measures
@@ -44,8 +44,7 @@ horizon and the risk sweep has 1,000, so compare widths **within a sweep**.
 The volatility panel pools 20 matched batches. The liquidity panel uses one
 100-path pilot batch. The follow-up HPC job tests the same liquidity levels
 and widths over 20 fresh batches. The CARA grid scores 50 batches of 100 paths
-at each risk preference. [Liquidity job](background-liquidity/README.md#five-level-periodic-lp-sweep) ·
-[CARA width rankings](risk-aversion/cara/best_widths.csv)
+at each risk preference.
 
 ## Run the experiments
 
