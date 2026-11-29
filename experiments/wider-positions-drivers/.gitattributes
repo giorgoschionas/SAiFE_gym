@@ -1,9 +1,4 @@
-# Preserve the byte-for-byte snapshots and their manifest checksums on checkout.
-background-liquidity/fixed-width/** -text
-background-liquidity/ppo/** -text
-background-liquidity/periodic-comparison/** -text
-volatility/fixed-width-bg30000/** -text
-volatility/ppo/** -text
+# Preserve the recorded CARA results on checkout.
 risk-aversion/cara/** -text
 
 # Python's CSV writer uses CRLF.

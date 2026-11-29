@@ -1,89 +1,94 @@
-# What drives LPs toward wider positions?
+# What drives an LP toward wider positions?
 
+We test a baseline agent [PeriodicRebalanceAgent](../../SAiFE_gym/agents/BaselineAgents.py).
+Every 100 simulator steps, the baseline agent recenters a symmetric position around the current pool tick. We vary its half-width to see which range performs best at each level of volatility, background liquidity, and risk aversion.
 
+![Three payoff-versus-half-width panels. The marked peaks shift from 17 to 25 ticks as volatility rises, from 10 to 85 ticks as background liquidity falls, and from 50 to 100 ticks as CARA risk aversion rises.](payoff_curves.png)
 
-| Change within a sweep | What happens in these simulations? |
+Each dot is a tested half-width. A half-width of 15 spans 30 tick intervals,
+from −15 to +15 around the pool tick. Each **diamond** marks the highest sampled
+payoff on its curve. The volatility and liquidity panels show mean net PnL
+across 20 matched batches of 100 paths each. The third shows
+the certainty-equivalent PnL of the same policies under different risk
+preferences. [Vector figure](payoff_curves.pdf)
+
+| Driver | What happens to the periodic LP? |
 | --- | --- |
-| [Less background liquidity](background-liquidity/README.md) | For a fixed initial capital, policies trained in thinner pools deploy wider ranges on average. For a periodic LP, spreading its capital across more ticks gives up less fee income as the pool gets thinner. |
-| [Higher midprice volatility](volatility/README.md)| Policies trained in the more volatile markets deploy wider ranges on average. The wider of two periodic ranges spends more time in range and overtakes the narrower one in mean net PnL as volatility rises. |
-| [Greater LP risk aversion through exponential utility](risk-aversion/README.md) | A wider periodic range gives up some mean profit for a less variable payoff. An LP that puts more weight on poor outcomes can prefer that trade. |
+| Higher midprice volatility | As σ rises from 0.030 to 0.050 in steps of 0.005, the pooled peaks move through **17, 20, 22, 24 and 25 ticks**. The tops are broad. At σ = 0.040, the ±22 policy beats ±21 by just 0.019 token1 on average. |
+| Less background liquidity | As liquidity per tick falls from 50,000 to 10,000 in steps of 10,000, the pooled curves peak at half-widths of **10, 25, 35, 55 and 85 ticks**. The best sampled half-width increases at every step in all 20 batches and all 10,000 paired bootstrap resamples. |
+| Greater CARA risk aversion | At a fixed width, changing risk aversion leaves the simulated PnLs identical. The certainty-equivalent curves put more weight on losses as risk aversion increases. The preferred half-width moves from **50 ticks** at zero risk aversion to **100 ticks** at 0.1 per token1. [CARA results](risk-aversion/cara/reward_grid.csv) |
 
-![PPO policies deploy wider ranges at lower liquidity and higher volatility. The value of widening a fixed range changes from negative to positive as risk aversion increases.](overview.png)
+## What each curve measures
 
-The first two panels show the mean **full width** over the steps on which the LP
-has a position, including time spent out of range. A separate policy was trained
-for each market level and seed using proximal policy optimization (PPO).
-The liquidity result uses one training seed. The thin volatility lines follow
-the three training seeds, and the thick line is their mean. The last panel compares
-two periodic policies. Above zero, the wider range has a higher certainty-equivalent
-PnL, the sure profit the LP would value as highly as the simulated payoff.
+For the two market drivers, the height is **mean net PnL**. On each path, take
+the terminal marked-to-market wealth, including fees and gas, and subtract the
+initial wealth. For risk aversion the height is **certainty-equivalent PnL**,
+the sure profit the LP values as highly as that distribution of payoffs.
+The zero-aversion curve is the ordinary mean net PnL. The other curves score
+the very same path payoffs under CARA utility.
 
-## Try it with the simulator
+| Input varied | Fixed market setting | Scheduled deployments per horizon | Paths per width and level |
+| --- | --- | ---: | ---: |
+| Volatility, 5 levels × 26 widths | Background liquidity 30,000 per tick | 100 | 2,000 |
+| Background liquidity, 5 levels × 17 widths | Volatility 0.07 | 100 | 2,000 |
+| CARA risk aversion, 9 levels × 13 widths | Volatility 0.03, background 30,000 | 10 | 5,000 |
 
-Give two periodic LPs 1,000 token1 each. One deploys 15 ticks on either side of
-the pool price (±15, a full width of 30 ticks), the other ±25. A tick here is about
-0.01% in price. Both agents recenter every 0.01 time units. Hold background
-liquidity at 30,000, move volatility from 0.03 to 0.05 and compare mean net
-PnL over the same external price shocks.
+Each sweep changes one input at a time and pairs the external price shocks
+across widths. All three sweeps start with 1,000 token1 and use a horizon of 1, a gross trade
+notional of 250 token1, a baseline arrival-rate parameter of 300 per side and
+gas of 2 token1 per paid rebalance. The first deployment is free. Each LP
+recenters every 100 simulator steps. The market sweeps have 10,000 steps per
+horizon and the risk sweep has 1,000, so compare widths **within a sweep**.
 
-| Volatility | Mean PnL at ±15 (token1) | Mean PnL at ±25 (token1) | Paths where widening paid |
-| ---: | ---: | ---: | ---: |
-| 0.03 | 121.33 | 117.03 | 34 of 100 |
-| 0.05 | 30.32 | 36.60 | 72 of 100 |
+## Reproduce the results
 
-Both policies earn less in the more volatile market. Within that market, widening
-buys more time in range (59% to 72%) and increases mean net PnL by about 6 token1.
-[Per-path PnLs](volatility/fixed-width-bg30000/pnl_by_path.npz) ·
-[Policy diagnostics](volatility/fixed-width-bg30000/summary.csv)
+Run the commands from the repository root with the project dependencies installed.
+[Installation](../../README.md#installation)
 
-With the [repository dependencies](../../README.md#installation) installed, run either
-comparison from the repository root.
+### Volatility and background liquidity
 
-```bash
-python experiments/wider-positions-drivers/compare_ranges.py volatility
-python experiments/wider-positions-drivers/compare_ranges.py background-liquidity
-```
-
-Each command starts from one saved market configuration, changes the named input
-and prints time in range, fees, gas and net PnL for the same two ranges. The
-example calls the existing rollout, which couples a geometric Brownian midprice
-to a Uniswap v3 pool with liquidity-dependent price impact. It steps a periodic
-LP through a batch of 100 trajectories at the same evaluation seed. See the
-[example](compare_ranges.py), [rollout](../sweep_dense_exponential_width.py)
-and [periodic agent](../../SAiFE_gym/agents/BaselineAgents.py).
-
-## What stays fixed?
-
-The sweeps share a horizon of 1, starting wealth of 1,000 token1, gross trade
-notional of 250 token1, a baseline arrival-rate parameter of 300 per side, and a gas
-cost of 2 per paid rebalance. Compare levels **within a row**. Matching the external
-shocks lets us compare LP rules on the same market noise while swaps and pool
-prices respond to each position's liquidity.
-
-| Sweep | Input varied | Fixed market setting | LP decisions per horizon | Evaluation and objective |
-| --- | --- | --- | --- | --- |
-| Liquidity, periodic | Background liquidity | Volatility 0.07 | 100 scheduled deployments | 100 paths per width and level, mean net PnL |
-| Liquidity, PPO | Background liquidity | Volatility 0.03 | 10 opportunities to hold or choose both range bounds | 1 training seed, 1,000 evaluation paths per policy, inventory penalty with `phi=0.4` |
-| Volatility, periodic | Midprice volatility | Background 30,000 | 100 scheduled deployments | 100 paths per width and level, mean net PnL |
-| Volatility, PPO | Midprice volatility | Background 30,000 | 100 scheduled symmetric deployments | 3 training seeds, 1,000 evaluation paths per policy, net PnL |
-| Risk preference, periodic | CARA risk aversion | Volatility 0.03, background 30,000 | 10 scheduled deployments | 5,000 paths per width, same payoffs scored at each risk aversion |
-
-All rows use a 100-step decision interval. The 100-deployment rows have 10,000
-simulator steps per horizon and the 10-decision rows have 1,000. The two market
-grids each recorded one batch of 100 paths per cell. CARA uses 50 batches of 100
-and resamples paired batches to assess uncertainty.
-
-## Saved results and rebuilding
-
-Each driver page links its configurations, full width grids and evaluation data.
-The [overview CSV](overview.csv) retains the best sampled fixed widths and the
-mean deployed PPO widths for quantitative lookup. The [manifest](manifest.json)
-records the six source directories, artifact checksums and omitted files
-(including model checkpoints). Use the settings saved with each run.
+On a configured Slurm cluster, submit one job per driver. Each job evaluates
+20 matched batches of 100 paths at every combination of width and driver level.
+[Cluster setup](../../hpc/README.md#private-cluster-settings)
 
 ```bash
-python experiments/wider-positions-drivers/summarize_results.py
+mkdir -p logs
+sbatch hpc/sbatch_fine_volatility_sweep.sh
+sbatch hpc/sbatch_background_liquidity_sweep.sh
 ```
 
-This verifies the snapshots and rebuilds the CSV and the PNG/PDF figure. Pass
-`--no-plots` to verify and rebuild the CSV using only the standard library.
+Under `experiments/results/periodic_widths/`, the jobs write to
+`fine_volatility/<job-id>/` and `background_liquidity_50k/<job-id>/`,
+respectively. In each directory, `width_grid.csv` contains the pooled PnL
+curves and `peak_order.json` reports how often the peaks strictly increase.
+The figure uses volatility job `11552634` and liquidity job `11553706`.
+[Volatility grid](volatility/fine_grid_11552634.csv) · [Liquidity grid](background-liquidity/width_grid_11553706.csv)
+
+### CARA risk aversion
+
+For each of 13 half-widths, simulate 50 batches of 100 paths using consecutive
+episode seeds starting at 100042. Score the same payoffs at all nine risk
+aversion levels. [Recorded configuration](risk-aversion/cara/config.json)
+
+```bash
+python experiments/sweep_dense_exponential_width.py \
+  --half-widths 25 40 50 60 70 80 90 100 110 125 150 200 250 \
+  --risk-aversion-values 0 0.003 0.01 0.02 0.03 0.04 0.05 0.075 0.1 \
+  --n-eval-episodes 50 --num-trajectories 100 --evaluation-seed 100042 \
+  --nominal-sigma 0.03 --background-liquidity 30000 --n-steps 1000 \
+  --periodic-rebalance-every 100 --tau 250 --price-impact-depth-window 15 \
+  --workers 4 --bootstrap-resamples 2000 --bootstrap-seed 98765 \
+  --output-dir experiments/results/periodic_width_cara
+```
+
+The runner writes `reward_grid.csv` with the certainty-equivalent PnL for each
+risk level and width under `experiments/results/periodic_width_cara/run_<timestamp>/`.
+
+### Redraw the figure
+
+To regenerate `payoff_curves.png` and `payoff_curves.pdf` from the three grids
+saved in this repository, run the plotting script.
+
+```bash
+python experiments/wider-positions-drivers/plot_payoff_curves.py
+```

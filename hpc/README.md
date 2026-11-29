@@ -1,10 +1,20 @@
-# Slurm jobs for domain-randomized LP PPO
+# Slurm jobs for LP experiments
 
-These templates run the domain-randomized PPO experiment on a Slurm cluster.
+These templates run periodic LP and domain-randomized PPO experiments on a Slurm cluster.
 They use Python 3.12 and the checkout's `requirements.txt`. Adapt paths,
 optional Python module loading, partitions, time limits, and resource requests
 to your allocation. Submit from the checkout root, with `logs/` already created
 so Slurm can open its output files before the job starts.
+
+The periodic LP has two independent jobs. Each plots the mean net PnL curves
+and measures how often the best sampled half-widths strictly increase.
+
+| Submit from the checkout root | Market sweep |
+| --- | --- |
+| `sbatch hpc/sbatch_background_liquidity_sweep.sh` | Background liquidity falls from 50,000 to 10,000 at fixed midprice volatility 0.07. [Liquidity width grid](../experiments/wider-positions-drivers/background-liquidity/width_grid_11553706.csv) |
+| `sbatch hpc/sbatch_fine_volatility_sweep.sh` | Midprice volatility rises from 0.030 to 0.050 at fixed background liquidity 30,000. [Volatility width grid](../experiments/wider-positions-drivers/volatility/fine_grid_11552634.csv) |
+
+To resume either periodic job, set `OUTPUT_DIR` to its original run directory and resubmit the same script. The job reuses completed batches. If another sweep is still writing there, the new job exits before processing any batches.
 
 ## Private cluster settings
 
@@ -52,10 +62,11 @@ See the [Slurm sbatch documentation](https://slurm.schedmd.com/sbatch.html).
 The launchers keep `--export=ALL` so your exported settings reach the jobs.
 Avoid `--export=NONE` when relying on this configuration.
 
-The jobs preserve their single-node resource requests: 16 tasks for training
-and each sweep replicate, two for the smoke job, and one for aggregation.
-Their thread limits follow `SLURM_NTASKS`. Adjust resources and time limits
-with `sbatch` options as required by your allocation.
+The PPO jobs request 16 tasks for training and each seed replicate, two for
+the smoke job, and one for aggregation. Their thread limits follow
+`SLURM_NTASKS`. Each periodic LP job requests one task and uses
+`SLURM_CPUS_PER_TASK` simulation workers, each with one numerical-library thread.
+Adjust resources and time limits with `sbatch` options as required by your allocation.
 
 New outputs default to these directories inside the checkout:
 
