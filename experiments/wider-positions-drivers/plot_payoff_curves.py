@@ -13,8 +13,8 @@ from periodic_width_sweep import grid_row, plot_payoff_panel, ranked_grid
 HERE = Path(__file__).resolve().parent
 PANELS = (
     ("volatility", "volatility/fine_grid_11552634.csv", "Midprice volatility (σ)", "20 matched batches"),
-    ("background-liquidity", "background-liquidity/pilot_grid_100042.csv", "Background liquidity per tick",
-     "Single-batch pilot"),
+    ("background-liquidity", "background-liquidity/width_grid_11553706.csv", "Background liquidity per tick",
+     "20 matched batches"),
     ("risk-aversion", "risk-aversion/cara/reward_grid.csv", "CARA risk aversion (1/token1)", "50 batches"),
 )
 

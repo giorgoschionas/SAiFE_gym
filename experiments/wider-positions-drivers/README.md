@@ -3,18 +3,19 @@
 We test a baseline agent [PeriodicRebalanceAgent](../../SAiFE_gym/agents/BaselineAgents.py).
 Every 100 simulator steps, the baseline agent recenters a symmetric position around the current pool tick. We vary its half-width to see which range performs best at each level of volatility, background liquidity, and risk aversion.
 
-![Three payoff-versus-half-width panels. The marked peaks shift from 17 to 25 ticks as volatility rises, from 15 to 85 as background liquidity falls in the pilot, and from 50 to 100 as CARA risk aversion rises.](payoff_curves.png)
+![Three payoff-versus-half-width panels. The marked peaks shift from 17 to 25 ticks as volatility rises, from 10 to 85 ticks as background liquidity falls, and from 50 to 100 ticks as CARA risk aversion rises.](payoff_curves.png)
 
 Each dot is a tested half-width. A half-width of 15 spans 30 tick intervals,
 from −15 to +15 around the pool tick. Each **diamond** marks the highest sampled
-payoff on its curve. The first two panels show mean net PnL. The third shows
+payoff on its curve. The volatility and liquidity panels show mean net PnL
+across 20 matched batches of 100 paths each. The third shows
 the certainty-equivalent PnL of the same policies under different risk
 preferences. [Vector figure](payoff_curves.pdf)
 
 | Driver | What happens to the periodic LP? |
 | --- | --- |
 | Higher midprice volatility | As σ rises from 0.030 to 0.050 in steps of 0.005, the pooled peaks move through **17, 20, 22, 24 and 25 ticks**. The tops are broad. At σ = 0.040, the ±22 policy beats ±21 by just 0.019 token1 on average. |
-| Less background liquidity | At 50,000, 40,000, 30,000, 20,000 and 10,000 liquidity per tick, the pilot peaks at **15, 25, 40, 60 and 85 ticks**. Even in the shallowest pool, widening beyond the peak costs PnL.  |
+| Less background liquidity | As liquidity per tick falls from 50,000 to 10,000 in steps of 10,000, the pooled curves peak at half-widths of **10, 25, 35, 55 and 85 ticks**. The best sampled half-width increases at every step in all 20 batches and all 10,000 paired bootstrap resamples. |
 | Greater CARA risk aversion | At a fixed width, changing risk aversion leaves the simulated PnLs identical. The certainty-equivalent curves put more weight on losses as risk aversion increases. The preferred half-width moves from **50 ticks** at zero risk aversion to **100 ticks** at 0.1 per token1. [CARA results](risk-aversion/README.md) |
 
 ## What each curve measures
@@ -29,7 +30,7 @@ the very same path payoffs under CARA utility.
 | Input varied | Fixed market setting | Scheduled deployments per horizon | Paths per width and level |
 | --- | --- | ---: | ---: |
 | Volatility, 5 levels × 26 widths | Background liquidity 30,000 per tick | 100 | 2,000 |
-| Background liquidity pilot, 5 levels × 17 widths | Volatility 0.07 | 100 | 100 |
+| Background liquidity, 5 levels × 17 widths | Volatility 0.07 | 100 | 2,000 |
 | CARA risk aversion, 9 levels × 13 widths | Volatility 0.03, background 30,000 | 10 | 5,000 |
 
 Each sweep changes one input at a time and pairs the external price shocks
@@ -39,10 +40,9 @@ gas of 2 token1 per paid rebalance. The first deployment is free. Each LP
 recenters every 100 simulator steps. The market sweeps have 10,000 steps per
 horizon and the risk sweep has 1,000, so compare widths **within a sweep**.
 
-The volatility panel pools 20 matched batches. The liquidity panel uses one
-100-path pilot batch. The follow-up HPC job tests the same liquidity levels
-and widths over 20 fresh batches. The CARA grid scores 50 batches of 100 paths
-at each risk preference.
+The liquidity panel uses the pooled scores from HPC job `11553706`. The CARA
+grid scores 50 batches of 100 paths at each risk preference.
+[Liquidity width grid](background-liquidity/width_grid_11553706.csv)
 
 ## Run the experiments
 
@@ -55,8 +55,8 @@ python experiments/wider-positions-drivers/plot_payoff_curves.py
 
 To run fresh simulations, the commands below use the original coarse volatility
 grid, the 50,000-to-10,000 liquidity grid and the CARA grid, respectively.
-Use the fine volatility job to repeat the first panel's 20-batch experiment.
-[Installation](../../README.md#installation) · [Fine volatility job](volatility/README.md#test-the-peak-ordering-on-a-finer-grid)
+To repeat the 20-batch experiments in the first two panels, use the corresponding Slurm jobs.
+[Installation](../../README.md#installation) · [Fine volatility job](volatility/README.md#test-the-peak-ordering-on-a-finer-grid) · [Background liquidity job](../../hpc/sbatch_background_liquidity_sweep.sh)
 
 ```bash
 python experiments/wider-positions-drivers/periodic_width_sweep.py volatility --workers 4
