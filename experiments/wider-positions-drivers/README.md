@@ -1,7 +1,7 @@
 # What drives a periodic LP toward a wider position?
 
-At each scheduled rebalance, a periodic LP recenters its position around the
-pool tick. Which width pays best? In these sweeps, the peak moves toward wider
+We test a baseline LP that recenters its position every 100 simulator steps around the
+pool tick and we vary the width of his position. We identify three factors that lead LP towards wider positions. In these sweeps, the peak moves toward wider
 positions as volatility rises, background liquidity falls, or the LP becomes
 more risk averse.
 
@@ -35,8 +35,7 @@ the very same path payoffs under CARA utility.
 | CARA risk aversion, 9 levels × 13 widths | Volatility 0.03, background 30,000 | 10 | 5,000 |
 
 Each sweep changes one input at a time and pairs the external price shocks
-across widths. Trade arrivals and pool prices can differ because the LP changes
-the liquidity in the pool. All three sweeps start with 1,000 token1 and use a horizon of 1, a gross trade
+across widths. All three sweeps start with 1,000 token1 and use a horizon of 1, a gross trade
 notional of 250 token1, a baseline arrival-rate parameter of 300 per side and
 gas of 2 token1 per paid rebalance. The first deployment is free. Each LP
 recenters every 100 simulator steps. The market sweeps have 10,000 steps per
