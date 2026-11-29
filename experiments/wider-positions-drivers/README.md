@@ -16,7 +16,7 @@ preferences. [Vector figure](payoff_curves.pdf)
 | --- | --- |
 | Higher midprice volatility | As σ rises from 0.030 to 0.050 in steps of 0.005, the pooled peaks move through **17, 20, 22, 24 and 25 ticks**. The tops are broad. At σ = 0.040, the ±22 policy beats ±21 by just 0.019 token1 on average. |
 | Less background liquidity | As liquidity per tick falls from 50,000 to 10,000 in steps of 10,000, the pooled curves peak at half-widths of **10, 25, 35, 55 and 85 ticks**. The best sampled half-width increases at every step in all 20 batches and all 10,000 paired bootstrap resamples. |
-| Greater CARA risk aversion | At a fixed width, changing risk aversion leaves the simulated PnLs identical. The certainty-equivalent curves put more weight on losses as risk aversion increases. The preferred half-width moves from **50 ticks** at zero risk aversion to **100 ticks** at 0.1 per token1. [CARA results](risk-aversion/README.md) |
+| Greater CARA risk aversion | At a fixed width, changing risk aversion leaves the simulated PnLs identical. The certainty-equivalent curves put more weight on losses as risk aversion increases. The preferred half-width moves from **50 ticks** at zero risk aversion to **100 ticks** at 0.1 per token1. [CARA results](risk-aversion/cara/reward_grid.csv) |
 
 ## What each curve measures
 
@@ -40,53 +40,55 @@ gas of 2 token1 per paid rebalance. The first deployment is free. Each LP
 recenters every 100 simulator steps. The market sweeps have 10,000 steps per
 horizon and the risk sweep has 1,000, so compare widths **within a sweep**.
 
-The liquidity panel uses the pooled scores from HPC job `11553706`. The CARA
-grid scores 50 batches of 100 paths at each risk preference.
-[Liquidity width grid](background-liquidity/width_grid_11553706.csv)
+## Reproduce the results
 
-## Run the experiments
+Run the commands from the repository root with the project dependencies installed.
+[Installation](../../README.md#installation)
 
-To redraw the lead figure from its saved scores, run the command below from
-the repository root. [Figure source](plot_payoff_curves.py)
+### Volatility and background liquidity
+
+On a configured Slurm cluster, submit one job per driver. Each job evaluates
+20 matched batches of 100 paths at every combination of width and driver level.
+[Cluster setup](../../hpc/README.md#private-cluster-settings)
+
+```bash
+mkdir -p logs
+sbatch hpc/sbatch_fine_volatility_sweep.sh
+sbatch hpc/sbatch_background_liquidity_sweep.sh
+```
+
+Under `experiments/results/periodic_widths/`, the jobs write to
+`fine_volatility/<job-id>/` and `background_liquidity_50k/<job-id>/`,
+respectively. In each directory, `width_grid.csv` contains the pooled PnL
+curves and `peak_order.json` reports how often the peaks strictly increase.
+The figure uses volatility job `11552634` and liquidity job `11553706`.
+[Volatility grid](volatility/fine_grid_11552634.csv) · [Liquidity grid](background-liquidity/width_grid_11553706.csv)
+
+### CARA risk aversion
+
+For each of 13 half-widths, simulate 50 batches of 100 paths using consecutive
+episode seeds starting at 100042. Score the same payoffs at all nine risk
+aversion levels. [Recorded configuration](risk-aversion/cara/config.json)
+
+```bash
+python experiments/sweep_dense_exponential_width.py \
+  --half-widths 25 40 50 60 70 80 90 100 110 125 150 200 250 \
+  --risk-aversion-values 0 0.003 0.01 0.02 0.03 0.04 0.05 0.075 0.1 \
+  --n-eval-episodes 50 --num-trajectories 100 --evaluation-seed 100042 \
+  --nominal-sigma 0.03 --background-liquidity 30000 --n-steps 1000 \
+  --periodic-rebalance-every 100 --tau 250 --price-impact-depth-window 15 \
+  --workers 4 --bootstrap-resamples 2000 --bootstrap-seed 98765 \
+  --output-dir experiments/results/periodic_width_cara
+```
+
+The runner writes `reward_grid.csv` with the certainty-equivalent PnL for each
+risk level and width under `experiments/results/periodic_width_cara/run_<timestamp>/`.
+
+### Redraw the figure
+
+To regenerate `payoff_curves.png` and `payoff_curves.pdf` from the three grids
+saved in this repository, run the plotting script.
 
 ```bash
 python experiments/wider-positions-drivers/plot_payoff_curves.py
 ```
-
-To run fresh simulations, the commands below use the original coarse volatility
-grid, the 50,000-to-10,000 liquidity grid and the CARA grid, respectively.
-To repeat the 20-batch experiments in the first two panels, use the corresponding Slurm jobs.
-[Installation](../../README.md#installation) · [Fine volatility job](volatility/README.md#test-the-peak-ordering-on-a-finer-grid) · [Background liquidity job](../../hpc/sbatch_background_liquidity_sweep.sh)
-
-```bash
-python experiments/wider-positions-drivers/periodic_width_sweep.py volatility --workers 4
-python experiments/wider-positions-drivers/periodic_width_sweep.py background-liquidity --workers 4
-python experiments/wider-positions-drivers/periodic_width_sweep.py risk-aversion --workers 4
-```
-
-To explore a smaller grid or add independent episode batches, set the driver
-levels and half-widths explicitly.
-
-```bash
-python experiments/wider-positions-drivers/periodic_width_sweep.py volatility \
-  --levels 0.03 0.05 --half-widths 10 15 20 25 30 --episodes 3 --workers 4
-```
-
-Each run writes its configuration, path-level PnLs, scored width grid and figure
-to a new directory under `experiments/results/periodic_widths/`. Use
-`--output-dir` to choose a destination. The runner reuses the simulator's periodic
-agent and dense CARA reward. [Sweep runner](periodic_width_sweep.py) ·
-[Simulator rollout](../sweep_dense_exponential_width.py)
-
-To rebuild the historical overview from the six original snapshots, run the
-command below. Add `--no-plots` to rebuild the CSV using only the Python
-standard library. [Snapshot manifest](manifest.json)
-
-```bash
-python experiments/wider-positions-drivers/summarize_results.py
-```
-
-The driver pages also cover learned PPO policies and the fee and inventory
-effects of widening a position. For a two-width simulator example, run
-`compare_ranges.py` with `volatility` or `background-liquidity`.
-[Periodic and PPO width summary](overview.csv) · [Two-width example](compare_ranges.py)

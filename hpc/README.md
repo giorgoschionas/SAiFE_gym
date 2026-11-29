@@ -11,8 +11,10 @@ and measures how often the best sampled half-widths strictly increase.
 
 | Submit from the checkout root | Market sweep |
 | --- | --- |
-| `sbatch hpc/sbatch_background_liquidity_sweep.sh` | Background liquidity falls from 50,000 to 10,000 at fixed midprice volatility 0.07. [Liquidity grid, outputs and resume instructions](../experiments/wider-positions-drivers/background-liquidity/README.md#five-level-periodic-lp-sweep) |
-| `sbatch hpc/sbatch_fine_volatility_sweep.sh` | Midprice volatility rises from 0.030 to 0.050 at fixed background liquidity 30,000. [Volatility grid, outputs and resume instructions](../experiments/wider-positions-drivers/volatility/README.md#test-the-peak-ordering-on-a-finer-grid) |
+| `sbatch hpc/sbatch_background_liquidity_sweep.sh` | Background liquidity falls from 50,000 to 10,000 at fixed midprice volatility 0.07. [Liquidity width grid](../experiments/wider-positions-drivers/background-liquidity/width_grid_11553706.csv) |
+| `sbatch hpc/sbatch_fine_volatility_sweep.sh` | Midprice volatility rises from 0.030 to 0.050 at fixed background liquidity 30,000. [Volatility width grid](../experiments/wider-positions-drivers/volatility/fine_grid_11552634.csv) |
+
+To resume either periodic job, set `OUTPUT_DIR` to its original run directory and resubmit the same script. The job reuses completed batches.
 
 ## Private cluster settings
 
