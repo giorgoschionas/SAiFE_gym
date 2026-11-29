@@ -1,9 +1,7 @@
-# What drives a periodic LP toward a wider position?
+# What drives an LP toward wider positions?
 
-We test a baseline LP that recenters its position every 100 simulator steps around the
-pool tick and we vary the width of his position. We identify three factors that lead LP towards wider positions. In these sweeps, the peak moves toward wider
-positions as volatility rises, background liquidity falls, or the LP becomes
-more risk averse.
+We test a baseline agent [PeriodicRebalanceAgent](../../SAiFE_gym/agents/BaselineAgents.py).
+Every 100 simulator steps, the baseline agent recenters a symmetric position around the current pool tick. We vary its half-width to see which range performs best at each level of volatility, background liquidity, and risk aversion.
 
 ![Three payoff-versus-half-width panels. The marked peaks shift from 17 to 25 ticks as volatility rises, from 15 to 85 as background liquidity falls in the pilot, and from 50 to 100 as CARA risk aversion rises.](payoff_curves.png)
 
