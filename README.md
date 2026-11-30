@@ -7,7 +7,7 @@ The associated paper was accepted at ICAIF'26 and it can be found at [https://ar
 
 ## Features
 
-- **Mechanics of AMMs with CL**. Tick-indexed liquidity array, pool price and pro-rate fee accounting.
+- **Mechanics of AMMs with CL**. The module replicates the mechanics of of AMMs with CL throug tick-indexed liquidity array, pool price evolution and pro-rate fee accounting.
 - **High modularity in market components**. The module provides various external midprice models, order arrival models (that capture baseline traders, liquidity-attracted traders and informed traders), price impact models and gas cost models that can capture a wide range of economic settings.
 - **Rewards**. Pure PnL, risk aversion through exponential utility and through inventory penalties.
 - **Vectorized rollouts**. State, actions, arrivals, swaps, rewards and  diagnostics are batched across `num_trajectories`. for efficient experimentation.
