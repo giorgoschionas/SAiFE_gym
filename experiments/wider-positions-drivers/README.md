@@ -1,4 +1,4 @@
-# What drives an LP toward wider positions?
+# What drives an LP towards wider positions?
 
 We test a baseline agent [PeriodicRebalanceAgent](../../SAiFE_gym/agents/BaselineAgents.py).
 Every 100 simulator steps, the baseline agent recenters a symmetric position around the current pool tick. We vary its half-width to see which range performs best at each level of volatility, background liquidity, and risk aversion.
