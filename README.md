@@ -1,20 +1,23 @@
 # SAiFE Gym
 
-`SAiFE_gym` is a module which provides a collection of Gymnasium environments for training reinforcement learning (RL) agents for dynamic liquidity provision (LP) in automated market makers (AMMs) with concentrated liquidity (CL), like Uniswap v3. The microstructure of AMMs with CL is decomposed in interactive components that
-allow researchers and practitioners to combine them and capture various economic settings. The module is vectorized end-to-end which allows faster training of RL agents.
+`SAiFE_gym` is a module that provides a collection of Gymnasium environments for training reinforcement learning (RL) agents for dynamic liquidity provision (LP) in automated market makers (AMMs) with concentrated liquidity (CL), like Uniswap v3. The microstructure of AMMs with CL is decomposed in interactive components that allow researchers and practitioners to combine them and capture various economic settings. The module is vectorized end-to-end which allows faster training of RL agents.
 
 The associated paper was accepted at ICAIF'26 and it can be found at [https://arxiv.org/abs/2609.17788](https://arxiv.org/abs/2609.17788)
 
 ## Features
 
-- **Mechanics of AMMs with CL**. The module replicates the mechanics of of AMMs with CL throug tick-indexed liquidity array, pool price evolution and pro-rate fee accounting.
-- **High modularity in market components**. The module provides various external midprice models, order arrival models (that capture baseline traders, liquidity-attracted traders and informed traders), price impact models and gas cost models that can capture a wide range of economic settings.
-- **Rewards**. Pure PnL, risk aversion through exponential utility and through inventory penalties.
-- **Vectorized rollouts**. State, actions, arrivals, swaps, rewards and  diagnostics are batched across `num_trajectories`. for efficient experimentation.
-- **Support for Gymnasium API**. The module supports the latest standards in Gymnasium API, facilitating easy integration and expansion
+- **Mechanics of AMMs with CL**. The module replicates the mechanics of AMMs with CL through a tick-level liquidity array, pool price evolution and pro-rate fee accounting.
+- **High modularity in market components**. The module provides various external midprice models, order arrival models (that capture uninformed traders, liquidity-attracted traders and informed traders) and gas cost models whose combination can capture a wide range of economic settings.
+- **LP agents**. Baseline agents for liquidity provision in AMMs with CL.
+- **Rewards**. Pure PnL, risk aversion through exponential utility and risk aversion through inventory penalties.
+- **Vectorized rollouts**. State, actions, rewards and market components are batched across `num_trajectories`. for efficient experimentation.
+- **Support for Gymnasium API**. The module supports the latest standards in Gymnasium API, facilitating easy integration and expansion.
 
-For a worked example, compare periodic LP payoffs across position widths as
-midprice volatility, background liquidity and CARA risk aversion change. [What draws an LP toward a wider position?](experiments/wider-positions-drivers/README.md)
+
+## Experiments
+
+- **Wider positions drivers**. Test the payoff of baseline LP agents payoffs across position widths as midprice volatility, background liquidity and CARA risk aversion change.
+- **Domain Randomization**. Train RL agents under uncertainty in midprice volatility and baseline arrival rate.
 
 ## Installation
 
