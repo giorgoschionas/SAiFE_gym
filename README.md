@@ -3,15 +3,15 @@
 `SAiFE_gym` is a module which provides a collection of Gymnasium environments for training reinforcement learning (RL) agents for dynamic liquidity provision (LP) in automated market makers (AMMs) with concentrated liquidity (CL), like Uniswap v3. The microstructure of AMMs with CL is decomposed in interactive components that
 allow researchers and practitioners to combine them and capture various economic settings. The module is vectorized end-to-end which allows faster training of RL agents.
 
-The associated paper can be found at [https://arxiv.org/abs/2609.17788](https://arxiv.org/abs/2609.17788)
+The associated paper was accepted at ICAIF'26 and it can be found at [https://arxiv.org/abs/2609.17788](https://arxiv.org/abs/2609.17788)
 
 ## Features
 
-- **Mechanics of AMMs with CL** - tick-indexed liquidity array, pool price and 
-  fee accounting, LP fee snapshots.
-- **Market components as stochastic processes** - External midprice models, orderflow models (that capture baseline traders, liquidity-attracted traders and informed traders), price impact models, and separate fee-accounting models, gas cost models.
-- **Vectorized rollouts** - state, actions, arrivals, swaps, rewards and
-  diagnostics are batched across `num_trajectories`.
+- **Mechanics of AMMs with CL**. Tick-indexed liquidity array, pool price and pro-rate fee accounting.
+- **High modularity in market components**. The module provides various external midprice models, order arrival models (that capture baseline traders, liquidity-attracted traders and informed traders), price impact models and gas cost models that can capture a wide range of economic settings.
+- **Rewards**. Pure PnL, risk aversion through exponential utility and through inventory penalties.
+- **Vectorized rollouts**. State, actions, arrivals, swaps, rewards and  diagnostics are batched across `num_trajectories`. for efficient experimentation.
+- **Support for Gymnasium API**. The module supports the latest standards in Gymnasium API, facilitating easy integration and expansion
 
 For a worked example, compare periodic LP payoffs across position widths as
 midprice volatility, background liquidity and CARA risk aversion change. [What draws an LP toward a wider position?](experiments/wider-positions-drivers/README.md)
