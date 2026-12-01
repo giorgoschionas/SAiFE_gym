@@ -1,5 +1,10 @@
 # Slurm jobs for domain-randomized LP PPO
 
+For the five fixed-market wider-position suites, use
+`sbatch hpc/submit_wider_positions_ppo.sh` after the private cluster setup below.
+The launcher submits PPO training, paired Periodic LP evaluation and a comparison
+summary. [Wider-position settings and commands](../experiments/wider-positions-drivers/README.md#train-ppo-and-compare-it-with-a-periodic-lp)
+
 These templates run the domain-randomized PPO experiment on a Slurm cluster.
 They use Python 3.12 and the checkout's `requirements.txt`. Adapt paths,
 optional Python module loading, partitions, time limits, and resource requests

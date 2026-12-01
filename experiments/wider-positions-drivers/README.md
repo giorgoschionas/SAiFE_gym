@@ -87,3 +87,104 @@ python experiments/wider-positions-drivers/summarize_results.py
 
 This verifies the snapshots and rebuilds the CSV and the PNG/PDF figure. Pass
 `--no-plots` to verify and rebuild the CSV using only the standard library.
+
+## Train PPO and compare it with a Periodic LP
+
+The Slurm workflow trains one nominal PPO policy per row level and training seed.
+Each evaluation reloads the final checkpoint and its observation normalization statistics.
+
+| Suite | Trained policies | PPO decisions | Reward |
+| --- | ---: | --- | --- |
+| `liquidity-ppo` | 5 backgrounds × seed 42 | Hold or choose a center and half-width at 10 decision times | PnL less the running inventory penalty, `phi=0.4` |
+| `volatility-ppo` | 5 volatilities × seeds 43–45 | Choose a symmetric half-width at 100 scheduled deployments | Net PnL |
+| `liquidity-grid` | 5 backgrounds × seed 42 | Choose from the periodic width grid at 100 scheduled deployments, volatility 0.07 | Net PnL |
+| `volatility-grid` | 5 volatilities × seed 42 | Choose from the periodic width grid at 100 scheduled deployments, price-impact depth window 10 | Net PnL |
+| `cara` | 9 risk aversions × seed 42 | Choose from the 13 recorded half-widths at 10 scheduled deployments | Dense CARA utility at the chosen risk aversion |
+
+The last three suites extend the archived periodic experiments with new PPO policies.
+The two volatility suites use different depth windows (15 for `volatility-ppo`).
+Each liquidity PPO run uses 100 million simulator timesteps. Each other run uses
+10 million. A PPO decision spans 100 simulator timesteps. The budgets count
+steps across all 100 trajectories.
+
+### Submit from the HPC checkout
+
+From the checkout root, set up the cluster environment once. If you use a Python
+module, partition, account or shared virtual environment, enter those settings
+in your private `hpc/.env` before sourcing it. [Cluster setup](../../hpc/README.md#private-cluster-settings)
+
+```bash
+cp -n hpc/.env.example hpc/.env
+# Edit hpc/.env for this cluster.
+source hpc/.env
+bash hpc/setup_env.sh
+```
+
+```bash
+# Exercise every stage with two short rollouts in one cell per suite.
+sbatch hpc/submit_wider_positions_ppo.sh --smoke-test
+
+# Submit the full 39-policy experiment.
+sbatch hpc/submit_wider_positions_ppo.sh
+```
+
+To run a single suite, for example the 15 volatility PPO policies, use
+`sbatch hpc/submit_wider_positions_ppo.sh --suite volatility-ppo`. The returned
+job ID identifies the short submission job. Its `slurm-<job_id>.out` in the
+submission directory lists the result directory and the training, evaluation and
+summary job IDs. Each evaluation waits
+for its corresponding training task. The summary waits for all evaluations.
+The default limit is five simultaneous tasks per array. Set `MAX_CONCURRENT`
+to change it. Training and evaluation each request one task with two CPUs,
+4 GB and 48 hours. Set the usual `SBATCH_*` environment variables for site limits.
+
+You can also submit each stage directly from the login node. This example runs
+the full sweep. Use the same run directory and array indices for both arrays.
+
+```bash
+mkdir -p logs experiments/results/wider_positions_ppo
+run_dir=$(mktemp -d experiments/results/wider_positions_ppo/run_XXXXXXXX)
+job=hpc/sbatch_wider_positions_ppo.sh
+train=$(sbatch --parsable --array=0-38%5 "$job" train --output-dir "$run_dir")
+eval_job=$(sbatch --parsable --array=0-38%5 --dependency="aftercorr:${train%%;*}" "$job" evaluate --output-dir "$run_dir")
+sbatch --dependency="afterok:${eval_job%%;*}" --time=00:10:00 "$job" summarize --output-dir "$run_dir"
+```
+
+To inspect the task indices for a suite, run
+`python experiments/wider-positions-drivers/ppo_sweep.py list --suite volatility-ppo`
+in the project environment.
+
+### Read the comparison
+
+Open `summary/all/comparison.csv` in the printed result directory. A single-suite
+run uses `summary/<suite>/comparison.csv`, and smoke results live under `smoke/`.
+Each row compares PPO with a periodic LP that recenters every 100 simulator steps.
+The `default` row uses ±50 ticks. The `archive` row uses the reference half-width
+chosen in the saved study. For `liquidity-ppo` that width matched the archived
+PPO policy. For the market grids and volatility PPO it maximized sampled PnL on
+the original grid. For CARA it maximized sampled expected utility.
+
+Both policies receive the same held-out external price shocks beginning at seed
+300042, independently of training and validation. Episode seeds advance by five
+so each batch has its own simulator random streams. Their liquidity decisions can
+produce different swaps and pool prices. Each policy sees 1,000 paths, or 5,000
+for CARA. Positive `pnl_gap`, `reward_gap` and `ce_gap` favor PPO. PnL and
+certainty equivalent (CE) are in token1. For CARA, CE expresses expected utility
+as the equivalent sure profit. For liquidity PPO, `reward_gap` includes the
+inventory penalty. Each training seed has equal weight in the comparison.
+
+`per_seed.csv` retains the individual comparisons, fees, gas, deployed widths,
+and the standard error of the paired PnL gap across episode batches. Each cell
+also contains `config.json`, `ppo.zip`, `vecnormalize.pkl`, `validation.csv` and
+`evaluation/paths.npz` with net PnL and reward indexed by episode and trajectory.
+To retry interrupted tasks, resubmit the same suite with `--output-dir` set to
+the previous result directory. Completed training and evaluation stages are
+reused. An interrupted training task restarts that policy from its seed.
+
+To reevaluate a trained cell whose evaluation is pending, use the Python entry
+point in the project environment. Task indices are relative to the selected suite.
+
+```bash
+python experiments/wider-positions-drivers/ppo_sweep.py evaluate \
+  --suite volatility-ppo --task-index 0 --output-dir "$RUN_DIR"
+```

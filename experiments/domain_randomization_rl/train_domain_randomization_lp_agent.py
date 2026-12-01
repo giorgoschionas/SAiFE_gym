@@ -84,7 +84,7 @@ from SAiFE_gym.stochastic_processes.midprice_models import (  # noqa: E402
 from SAiFE_gym.stochastic_processes.price_impact_models import (  # noqa: E402
     LiquidityDepthUniswapV3PriceImpact,
 )
-from SAiFE_gym.wrappers import StructuredMultiDiscreteVecEnv  # noqa: E402
+from SAiFE_gym.wrappers import StructuredMultiDiscreteVecEnv, SymmetricWidthVecEnv  # noqa: E402
 
 
 DEFAULT_EVALUATION_SEED = SEED + 100_000
@@ -657,11 +657,17 @@ def zero_agent_decision_diagnostics(args: argparse.Namespace) -> dict[str, float
     }
 
 
+def policy_action_wrapper(vec_env, args):
+    if getattr(args, "half_widths", None) is not None:
+        return SymmetricWidthVecEnv(vec_env, args.tau, args.half_widths)
+    return StructuredMultiDiscreteVecEnv(vec_env, args.tau, args.tick_stride)
+
+
 def build_ppo(env, args: argparse.Namespace) -> tuple[PPO, object, Optional[VecNormalize]]:
     vec_env = wrap_env(env, normalise_obs=args.normalise_obs)
     vec_normalize = vec_env if isinstance(vec_env, VecNormalize) else None
     decision_env = DecisionStrideVecEnv(vec_env, args.decision_stride)
-    ppo_env = StructuredMultiDiscreteVecEnv(decision_env, args.tau, args.tick_stride)
+    ppo_env = policy_action_wrapper(decision_env, args)
     rollout_size = ppo_rollout_steps(args) * args.num_trajectories
     batch_size = min(max(64, rollout_size // 16), rollout_size)
     policy_kwargs = dict(net_arch=dict(pi=[256, 256], vf=[256, 256]))
@@ -841,11 +847,7 @@ def evaluate_ppo(
         episode_seed = regime_seed + episode_idx
         env = (env_factory or make_fixed_env)(args, params, seed=episode_seed)
         sb3_env = StableBaselinesAMMEnvironment(env)
-        action_wrapper = StructuredMultiDiscreteVecEnv(
-            sb3_env,
-            args.tau,
-            args.tick_stride,
-        )
+        action_wrapper = policy_action_wrapper(sb3_env, args)
         obs, _ = env.reset(seed=episode_seed)
         cumulative_reward = np.zeros(env.num_trajectories)
         behavior.begin_episode(env.num_trajectories)

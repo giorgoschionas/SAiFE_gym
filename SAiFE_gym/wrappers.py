@@ -83,12 +83,12 @@ class DiscreteActionWrapper(gymnasium.ActionWrapper):
         return self.action_table[indices].astype(np.float32)
 
 
-class DiscreteActionVecEnv(VecEnv):
-    """Expose a discrete action space for SB3 VecEnv AMM training."""
+class _ActionTableVecEnv(VecEnv):
+    """Translate SB3 action indices into rows of native LP commands."""
 
-    def __init__(self, vec_env: VecEnv, tau: int, tick_stride: int = 1):
+    def __init__(self, vec_env: VecEnv, action_table: np.ndarray):
         self._wrapped = vec_env
-        self.action_table = build_discrete_action_table(tau, tick_stride)
+        self.action_table = action_table
         self.num_actions = len(self.action_table)
         action_space = gymnasium.spaces.Discrete(self.num_actions)
         super().__init__(vec_env.num_envs, vec_env.observation_space, action_space)
@@ -138,6 +138,26 @@ class DiscreteActionVecEnv(VecEnv):
 
     def get_images(self) -> Sequence[np.ndarray]:
         return self._wrapped.get_images()
+
+
+class DiscreteActionVecEnv(_ActionTableVecEnv):
+    """Expose a discrete hold action and all valid rebalance ranges."""
+
+    def __init__(self, vec_env: VecEnv, tau: int, tick_stride: int = 1):
+        super().__init__(vec_env, build_discrete_action_table(tau, tick_stride))
+
+
+class SymmetricWidthVecEnv(_ActionTableVecEnv):
+    """Choose a half-width in ticks and recenter on every policy decision."""
+
+    def __init__(self, vec_env: VecEnv, tau: int, half_widths: Sequence[int]):
+        widths = np.asarray(half_widths)
+        if (widths.ndim != 1 or widths.size == 0 or widths.dtype.kind not in "iu"
+                or widths.min() < 1 or widths.max() > tau
+                or np.any(widths[1:] <= widths[:-1])):
+            raise ValueError("half_widths must be increasing integers in [1, tau]")
+        widths = widths.astype(np.float32)
+        super().__init__(vec_env, np.column_stack((-widths, widths, -np.ones_like(widths))))
 
 
 class StructuredMultiDiscreteVecEnv(VecEnv):
