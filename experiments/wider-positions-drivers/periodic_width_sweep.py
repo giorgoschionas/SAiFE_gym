@@ -18,11 +18,14 @@ REPO = HERE.parents[1]
 PARAMETERS = {
     "volatility": "sigma", "background-liquidity": "background_liquidity",
     "risk-aversion": "risk_aversion",
+    "informed-flow": "alpha3",
 }
+ALPHA3_LEVELS = (0, 500, 1000, 2000, 4000, 8000)
+ALPHA3_WIDTHS = (1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150)
 VOLATILITY_LEVELS = (0.030, 0.035, 0.040, 0.045, 0.050)
 LIQUIDITY_LEVELS = (50_000, 40_000, 30_000, 20_000, 10_000)
 LIQUIDITY_WIDTHS = (5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 85, 100, 125, 150)
-PATH_FIELDS = ("sigma", "background_liquidity", "half_width_ticks", "episode_seed", "path", "pnl")
+PATH_FIELDS = ("sigma", "background_liquidity", "alpha3", "half_width_ticks", "episode_seed", "path", "pnl")
 # The environment uses the episode seed and offsets through +4 for its component RNGs.
 BATCH_SEED_STRIDE = 10
 
@@ -53,7 +56,10 @@ def sweep_defaults(driver):
         config = source["trainer_configuration"]
         experiment = source["experiment"]
         return config, experiment["risk_aversion_values"], experiment["half_widths"], config["n_eval_episodes"]
-    config = json.loads((HERE / driver / "environment.json").read_text())
+    source_driver = "volatility" if driver == "informed-flow" else driver
+    config = json.loads((HERE / source_driver / "environment.json").read_text())
+    if driver == "informed-flow":
+        return config, ALPHA3_LEVELS, ALPHA3_WIDTHS, 20
     if driver == "volatility":
         return config, VOLATILITY_LEVELS, (2, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50), 1
     return config, LIQUIDITY_LEVELS, LIQUIDITY_WIDTHS, 1
@@ -110,7 +116,7 @@ def plot_payoff_panel(ax, driver, rows):
     import matplotlib.pyplot as plt
 
     titles = {"volatility": "Midprice volatility", "background-liquidity": "Background liquidity",
-              "risk-aversion": "CARA risk aversion"}
+              "risk-aversion": "CARA risk aversion", "informed-flow": "Informed-flow sensitivity"}
     peaks = []
     groups = list(curves(rows))
     for index, (level, curve) in enumerate(groups):
@@ -123,6 +129,10 @@ def plot_payoff_panel(ax, driver, rows):
         ax.plot([r["half_width_ticks"] for r in curve], [objective(r) for r in curve],
                 marker=".", linestyle="--" if risk_neutral else "-", color=color,
                 markersize=4, linewidth=1.6, label=label)
+        if driver == "informed-flow" and "mean_pnl_ci_low" in curve[0]:
+            ax.fill_between([r["half_width_ticks"] for r in curve],
+                            [r["mean_pnl_ci_low"] for r in curve],
+                            [r["mean_pnl_ci_high"] for r in curve], color=color, alpha=0.12)
         best = next(r for r in curve if r["peak"])
         width = best["half_width_ticks"]
         marker = dict(marker="D" if best["peak"] == "interior" else "s", color=color,
@@ -146,7 +156,7 @@ def plot_widths(grids, filename):
     from matplotlib.ticker import MaxNLocator
 
     labels = {"volatility": "Midprice volatility (σ)", "background-liquidity": "Liquidity per tick interval",
-              "risk-aversion": "Risk aversion (1/token1)"}
+              "risk-aversion": "Risk aversion (1/token1)", "informed-flow": "Mispricing coefficient (α₃)"}
     if len(grids) == 1:
         fig, (left, right) = plt.subplots(1, 2, figsize=(9, 4.1), width_ratios=(1.65, 1), layout="constrained")
         axis_pairs = [(left, right)]
@@ -175,7 +185,7 @@ def plot_widths(grids, filename):
         width_ax.margins(x=0.045)
     fig.suptitle("Periodic LP payoff and best sampled position width", fontsize=15)
     fig.savefig(filename, dpi=180)
-    if len(grids) > 1:
+    if len(grids) > 1 or "informed-flow" in grids:
         fig.savefig(filename.with_suffix(".pdf"), metadata={"CreationDate": None})
     plt.close(fig)
 
@@ -201,7 +211,7 @@ def simulate(driver, config, levels, widths, workers, directory):
     from experiments.sweep_dense_exponential_width import run_episode
 
     # A preference changes the score of an existing payoff distribution.
-    # Only the two market drivers require a fresh rollout per level.
+    # Market drivers require a fresh rollout per level.
     is_risk = driver == "risk-aversion"
     markets = [None] if is_risk else levels
     risks = levels if is_risk else [0.0]
@@ -220,7 +230,8 @@ def simulate(driver, config, levels, widths, workers, directory):
         for level in markets:
             settings = argparse.Namespace(**config)
             if not is_risk:
-                setattr(settings, "nominal_sigma" if driver == "volatility" else "background_liquidity", level)
+                parameter = "nominal_sigma" if driver == "volatility" else PARAMETERS[driver]
+                setattr(settings, parameter, level)
             results = evaluate(run_episode, repeat(settings, len(jobs)), job_widths, seed_offsets,
                                repeat(risks, len(jobs)))
             pnl = np.empty((len(widths), episodes, settings.num_trajectories))
@@ -231,10 +242,13 @@ def simulate(driver, config, levels, widths, workers, directory):
                 pnl[wi, episode] = result["pnl"]
                 if is_risk:
                     rewards[wi, :, episode] = result["total_rewards"]
-                writer.writerows((settings.nominal_sigma, settings.background_liquidity, width,
+                writer.writerows((settings.nominal_sigma, settings.background_liquidity,
+                                  settings.alpha3, width,
                                   result["seed"], path, value) for path, value in enumerate(result["pnl"]))
                 if episode == episodes - 1:
+                    stream.flush()
                     print(f"σ={settings.nominal_sigma:g}, background={settings.background_liquidity:g}, "
+                          f"α₃={settings.alpha3:g}, "
                           f"±{width} ticks, mean net PnL {pnl[wi].mean():.2f}", flush=True)
             if is_risk:
                 rows.extend(cara_scores(pnl, rewards, widths, risks))

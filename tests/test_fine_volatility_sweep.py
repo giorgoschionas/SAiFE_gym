@@ -39,6 +39,33 @@ def test_fine_sweep_design():
     assert widths == default_widths == (5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 85, 100, 125, 150)
 
 
+def test_informed_flow_design_holds_the_baseline_market_fixed():
+    config, levels, widths, _ = sweep.periodic.sweep_defaults("informed-flow")
+    baseline, *_ = sweep.periodic.sweep_defaults("volatility")
+    assert config == baseline
+    markets, fine_widths = sweep.market_grid("informed-flow")
+    assert levels == (0, 500, 1000, 2000, 4000, 8000)
+    assert markets == [(0.03, 30000, alpha3) for alpha3 in levels]
+    assert widths == fine_widths and min(widths) == 1 and max(widths) == 150
+
+
+def test_informed_flow_paired_intervals_cancel_common_batch_shocks(tmp_path, monkeypatch):
+    monkeypatch.setattr(sweep, "BOOTSTRAP_DRAWS", 100)
+    monkeypatch.setattr(sweep.periodic, "plot_widths", lambda *args: None)
+    # A large batch shock affects every cell. Increasing alpha3 changes the
+    # advantage of +/-40 over +/-20 from -2 to +3, identically in both batches.
+    means = np.array([[[100, 98], [90, 93]], [[-100, -102], [-110, -107]]])
+    sweep.write_analysis(tmp_path, means, "informed-flow", [0, 8000], [20, 40], [1, 11], 3)
+    with (tmp_path / "width_grid.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    wide_high = rows[-1]
+    assert wide_high["n_paths"] == "6"
+    for suffix in ("", "_ci_low", "_ci_high"):
+        assert float(wide_high["change_in_width_advantage_vs_alpha3_zero" + suffix]) == pytest.approx(5)
+        assert float(wide_high["pnl_difference_vs_reference_width" + suffix]) == pytest.approx(3)
+    assert float(wide_high["mean_pnl_ci_high"]) - float(wide_high["mean_pnl_ci_low"]) > 100
+
+
 def test_second_writer_exits_and_interrupted_slurm_run_resumes(tmp_path, monkeypatch):
     config, *_ = sweep.periodic.sweep_defaults("volatility")
     config.update(n_steps=10, terminal_time=0.01, periodic_rebalance_every=5)
@@ -74,7 +101,7 @@ def test_second_writer_exits_and_interrupted_slurm_run_resumes(tmp_path, monkeyp
     assert json.loads((tmp_path / "peak_order.json").read_text())["batches"] == 2
 
 
-@pytest.mark.parametrize("driver", ["volatility", "background-liquidity"])
+@pytest.mark.parametrize("driver", ["volatility", "background-liquidity", "informed-flow"])
 def test_simulate_analyze_and_resume_real_batches(tmp_path, monkeypatch, driver):
     config, *_ = sweep.periodic.sweep_defaults(driver)
     config.update(n_steps=10, terminal_time=0.01, periodic_rebalance_every=5)
@@ -83,6 +110,8 @@ def test_simulate_analyze_and_resume_real_batches(tmp_path, monkeypatch, driver)
     monkeypatch.setattr(sweep, "WIDTHS", (10, 11, 12))
     monkeypatch.setattr(sweep.periodic, "LIQUIDITY_LEVELS", (50_000, 10_000))
     monkeypatch.setattr(sweep.periodic, "LIQUIDITY_WIDTHS", (10, 60, 150))
+    monkeypatch.setattr(sweep.periodic, "ALPHA3_LEVELS", (0, 8000))
+    monkeypatch.setattr(sweep.periodic, "ALPHA3_WIDTHS", (10, 20, 150))
     monkeypatch.setattr(sweep, "BATCH_SEEDS", (200042, 200052))
     monkeypatch.setattr(sweep, "PATHS_PER_BATCH", 3)
     monkeypatch.setattr(sweep, "BOOTSTRAP_DRAWS", 100)
@@ -91,9 +120,13 @@ def test_simulate_analyze_and_resume_real_batches(tmp_path, monkeypatch, driver)
     settings = json.loads((tmp_path / "config.json").read_text())
     if driver == "volatility":
         assert settings["base_environment"]["background_liquidity"] == 30000
-    else:
+    elif driver == "background-liquidity":
         assert settings["base_environment"]["nominal_sigma"] == 0.07
         assert settings["base_environment"]["tau"] >= 150
+    else:
+        assert settings["base_environment"]["nominal_sigma"] == 0.03
+        assert settings["base_environment"]["background_liquidity"] == 30000
+        assert settings["alpha3"] == [0, 8000]
     summary = json.loads((tmp_path / "peak_order.json").read_text())
     with (tmp_path / "width_grid.csv").open() as stream:
         rows = list(csv.DictReader(stream))
@@ -107,6 +140,14 @@ def test_simulate_analyze_and_resume_real_batches(tmp_path, monkeypatch, driver)
     assert sum(r["strictly_increasing"] == "True" for r in peaks) == summary["strict_batches"]
     assert summary["strict_bootstrap_fraction"] == summary["strict_bootstrap_draws"] / 100
     assert (tmp_path / "width_curves.png").read_bytes().startswith(b"\x89PNG")
+    if driver == "informed-flow":
+        for row in rows:
+            assert float(row["mean_pnl_ci_low"]) <= float(row["mean_pnl"]) <= float(row["mean_pnl_ci_high"])
+            if float(row["parameter_value"]) == 0:
+                assert float(row["pnl_difference_vs_alpha3_zero"]) == 0
+            if int(row["half_width_ticks"]) == 20:
+                assert float(row["pnl_difference_vs_reference_width_ci_low"]) == 0
+                assert float(row["pnl_difference_vs_reference_width_ci_high"]) == 0
     monkeypatch.setattr(sweep.periodic, "simulate", lambda *args: pytest.fail("recomputed a saved batch"))
     sweep.run(tmp_path, 1, driver)
     assert json.loads((tmp_path / "peak_order.json").read_text()) == summary

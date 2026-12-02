@@ -45,6 +45,62 @@ horizon and the risk sweep has 1,000, so compare widths **within a sweep**.
 Run the commands from the repository root with the project dependencies installed.
 [Installation](../../README.md#installation)
 
+### Informed order flow: alpha3
+
+The `informed-flow` driver varies **only the mispricing coefficient alpha3**
+across `0, 500, 1000, 2000, 4000, 8000`, at half-widths
+`1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150` ticks. It uses the volatility
+sweep's baseline market: GBM volatility 0.03, background liquidity 30,000,
+baseline arrivals 300 per side, alpha2 = 0, trade notional 250, fee tier 0.003,
+initial wealth 1,000 and gas 2. The horizon is 1 with 10,000 steps; the periodic
+LP recenters every 100 steps. Initial deployment is free, followed by 99 paid
+rebalances if the LP stays solvent. All widths use the same action bound,
+tau = 150. PnL is terminal marked-to-market wealth minus initial wealth,
+including fees and gas, without an inventory penalty or utility transform.
+
+With external price S and pool price Z, the liquidity-kernel arrival model uses
+`lambda_sell = 300 + alpha3 * max(Z-S, 0)` and
+`lambda_buy = 300 + alpha3 * max(S-Z, 0)` in this setting. The zero control
+removes the mispricing-driven component. Alpha3 measures sensitivity to the
+price gap, rather than an observed informed-trader fraction. The arrival
+probability per side per step is `1 - exp(-lambda * dt)` with `dt = 0.0001`.
+The simulator permits at most one arrival per side per step. Changes in pool
+mispricing and total volume are endogenous responses to alpha3.
+
+Run the full design (20 independent batches × 100 paths per cell):
+
+```bash
+python experiments/wider-positions-drivers/fine_volatility_sweep.py \
+  --driver informed-flow --workers 8 \
+  --output-dir experiments/results/periodic_widths/informed_flow_alpha3/full
+# Or on the configured Slurm cluster:
+sbatch hpc/sbatch_informed_flow_sweep.sh
+```
+
+For a smaller local run, add `--batches 20 --paths-per-batch 10` and choose a
+separate output directory. Repeating an identical command resumes completed
+batches; changing the saved configuration is rejected. Shared seeds pair
+external price shocks across every alpha3 and width. Endogenous execution
+paths may diverge. Batch seeds start at 200042, spaced by 10 to avoid overlapping
+component RNG seeds.
+
+The outputs include raw `batches/seed_*.csv`, `config.json`, `width_grid.csv`,
+`batch_peaks.csv`, `peak_order.json`, and PNG/PDF payoff plots. The grid reports
+95% pointwise intervals from 10,000 paired whole-batch bootstrap resamples for:
+
+- Mean net PnL at each alpha3 and width.
+- PnL differences from alpha3 = 0 at the same width.
+- PnL differences from the preselected ±20-tick policy at the same alpha3.
+- The change in that width advantage relative to alpha3 = 0.
+
+These comparisons distinguish a change in overall profitability from a change
+in the incentive to widen. Peak widths are sampled grid maxima, with exact ties
+resolved toward the narrower range. The bootstrap also reports strict widening,
+nondecreasing peaks and whether the highest-alpha3 peak exceeds the zero-flow
+peak. Pointwise intervals are not simultaneous confidence bands; selecting a
+maximum introduces selection bias, and peak frequencies are not probabilities
+that a width is optimal in the population.
+
 ### Volatility and background liquidity
 
 On a configured Slurm cluster, submit one job per driver. Each job evaluates

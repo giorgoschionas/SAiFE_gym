@@ -4,6 +4,7 @@ driver=${1:?Expected a market driver}
 case "$driver" in
   volatility) results=fine_volatility ;;
   background-liquidity) results=background_liquidity_50k ;;
+  informed-flow) results=informed_flow_alpha3 ;;
   *) echo "Unknown market driver $driver" >&2; exit 1 ;;
 esac
 runner=experiments/wider-positions-drivers/fine_volatility_sweep.py
