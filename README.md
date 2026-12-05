@@ -6,11 +6,11 @@ The associated paper was accepted at ICAIF'26 and it can be found at [https://ar
 
 ## Features
 
-- **Mechanics of AMMs with CL**. The module replicates the mechanics of AMMs with CL through a tick-level liquidity array, pool price evolution and pro-rate fee accounting.
+- **Mechanics of AMMs with CL**. The module replicates the mechanics of AMMs with CL and stores its state by maintaining a tick-level liquidity and fee array and the pool price evolution.
 - **High modularity in market components**. The module provides various external midprice models, order arrival models (that capture uninformed traders, liquidity-attracted traders and informed traders) and gas cost models whose combination can capture a wide range of economic settings.
 - **LP agents**. Baseline agents for liquidity provision in AMMs with CL.
 - **Rewards**. Pure PnL, risk aversion through exponential utility and risk aversion through inventory penalties.
-- **Vectorized rollouts**. State, actions, rewards and market components are batched across `num_trajectories`. for efficient experimentation.
+- **Vectorized rollouts**. State, actions, rewards and market components are batched across `num_trajectories` and run in parallel which enables efficient experimentation.
 - **Support for Gymnasium API**. The module supports the latest standards in Gymnasium API, facilitating easy integration and expansion.
 
 
