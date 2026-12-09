@@ -23,7 +23,8 @@ if [[ "$VENV_DIR" != /* ]]; then
   VENV_DIR="$PROJECT_DIR/$VENV_DIR"
 fi
 TRAIN_DOMAINS_PER_RESET=${TRAIN_DOMAINS_PER_RESET:-2}
-DECISION_STRIDE=${DECISION_STRIDE:-100}
+DECISION_STRIDE=${DECISION_STRIDE:-1}
+ACTION_MODE=${ACTION_MODE:-compact}
 TAU=${TAU:-50}
 BACKGROUND_LIQUIDITY=${BACKGROUND_LIQUIDITY:-30000.0}
 OUTPUT_DIR=${OUTPUT_DIR:-experiments/results/domain_randomized_ppo/smoke}
@@ -69,6 +70,7 @@ echo "Tau: $TAU"
 python -u experiments/domain_randomization_rl/train_domain_randomization_lp_agent.py \
   --smoke-test \
   --decision-stride "$DECISION_STRIDE" \
+  --action-mode "$ACTION_MODE" \
   --tau "$TAU" \
   --background-liquidity "$BACKGROUND_LIQUIDITY" \
   --convergence-eval-every-rollouts 1 \

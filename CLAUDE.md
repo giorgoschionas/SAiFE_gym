@@ -182,6 +182,17 @@ commands because offsets are ignored whenever `hold_flag > 0`. Use
 `SAiFE_gym.wrappers.DiscreteActionWrapper` or `DiscreteActionVecEnv` when an
 agent should see one unique hold action plus finite rebalance ranges.
 
+Domain-randomized PPO training defaults to `CompactDiscreteVecEnv` and
+`--decision-stride 1`, so PPO learns HOLD/rebalance timing each simulator step.
+Its table retains every range reachable by the structured center/half-width
+grid after clipping, deduplicates those ranges, and adds one HOLD at id 0.
+Rebalance ids use lexicographic (lower, upper) order, which is a saved-policy
+interface. At tau=50, tick_stride=5 the result is Discrete(121) instead of 420
+MultiDiscrete combinations. The training factory initializes roughly half the
+probability on HOLD. `--action-mode structured --decision-stride 100` restores
+the legacy representation/cadence, and saved configs missing action_mode must
+default to structured during evaluation. New compact models require retraining.
+
 **Action format**: `[lower_offset, upper_offset, hold_flag]` - tick offsets relative to current tick plus a hold/rebalance flag.
 
 **Action space**: `Box(low=[-tau, -tau+1, -1.0], high=[tau-1, tau, 1.0], shape=(3,))`

@@ -27,7 +27,8 @@ TOTAL_TIMESTEPS=${TOTAL_TIMESTEPS:-10000000}
 NUM_TRAJECTORIES=${NUM_TRAJECTORIES:-100}
 TRAIN_DOMAINS_PER_RESET=${TRAIN_DOMAINS_PER_RESET:-$NUM_TRAJECTORIES}
 N_STEPS=${N_STEPS:-1000}
-DECISION_STRIDE=${DECISION_STRIDE:-100}
+DECISION_STRIDE=${DECISION_STRIDE:-1}
+ACTION_MODE=${ACTION_MODE:-compact}
 TAU=${TAU:-50}
 ALPHA3=${ALPHA3:-4000.0}
 INITIAL_WEALTH=${INITIAL_WEALTH:-1000.0}
@@ -110,6 +111,7 @@ python -u experiments/domain_randomization_rl/train_domain_randomization_lp_agen
   --num-trajectories "$NUM_TRAJECTORIES" \
   --n-steps "$N_STEPS" \
   --decision-stride "$DECISION_STRIDE" \
+  --action-mode "$ACTION_MODE" \
   --tau "$TAU" \
   --alpha3 "$ALPHA3" \
   --initial-wealth "$INITIAL_WEALTH" \

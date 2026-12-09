@@ -143,7 +143,7 @@ sbatch hpc/sbatch_train_domain_randomization_lp_agent_cpu.sh
 ```
 
 Both the single-training and seed-sweep launchers default to
-`TOTAL_TIMESTEPS=10000000`, `DECISION_STRIDE=100`, `INITIAL_WEALTH=1000.0`,
+`TOTAL_TIMESTEPS=10000000`, `DECISION_STRIDE=1`, `ACTION_MODE=compact`, `INITIAL_WEALTH=1000.0`,
 `BACKGROUND_LIQUIDITY=30000.0`, and `TAU=50`.
 Here, `TAU` controls the policy's maximum center offset and half-width in ticks;
 it does not force every position to have width 200. These values can still be
@@ -163,13 +163,20 @@ includes the nominal condition. Override either nominal parameter through its
 exported environment variable when needed.
 
 `TOTAL_TIMESTEPS` is a simulator-equivalent budget. With the default
-`DECISION_STRIDE=100`, PPO acts once every 100 simulator steps, so the default
-run trains on 100,000 PPO decision timesteps and each 1,000-step episode exposes
-at most 10 agent decisions. The simulator uses forced hold actions between
-agent decisions.
+`DECISION_STRIDE=1`, PPO chooses HOLD or a new range every simulator step:
+10,000,000 decision timesteps and 1,000 decisions per episode. A larger stride
+forces holds between decisions. Per-step decisions require more policy inference
+and optimization than the former stride 100; compare wall time as well as reward.
+GAE lambda remains 0.95 per decision, so changing stride also changes its
+physical-time credit horizon.
 
-With the default `TAU=50` and `tick_stride=5`, the PPO action space is
-`MultiDiscrete([21, 10, 2])`.
+With `TAU=50` and `tick_stride=5`, `ACTION_MODE=compact` exposes `Discrete(121)`:
+one HOLD plus 120 distinct ranges, preserving all ranges reachable by the legacy
+grid. HOLD initially has approximately 50% probability. The output head has 121
+logits instead of 33; it removes duplicate actions and models range choices
+jointly. For the former `MultiDiscrete([21, 10, 2])` and fixed cadence, export
+`ACTION_MODE=structured DECISION_STRIDE=100`. Both flags also work in the smoke
+launcher. Saved configurations without `action_mode` retain structured semantics.
 
 Override parameters at submission time when needed:
 

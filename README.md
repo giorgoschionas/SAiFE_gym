@@ -19,6 +19,36 @@ The associated paper was accepted at ICAIF'26 and it can be found at [https://ar
 - **Wider positions drivers**. Test the payoff of baseline LP agents payoffs across position widths as midprice volatility, background liquidity and CARA risk aversion change.
 - **Domain Randomization**. Train RL agents under uncertainty in midprice volatility and baseline arrival rate.
 
+PPO training now defaults to a compact discrete action menu and a decision at
+every simulator step. Action `0` holds the current position without paying gas;
+each other action selects a unique range relative to the current pool tick.
+With `tau=50` and `tick_stride=5`, this is **121 actions** (one HOLD and 120
+ranges), preserving every range reachable by the former 420 center/width/hold
+combinations. Boundary clipping is retained when building the menu, and its
+duplicate ranges are removed. The policy learns when to rebalance from the
+existing reward, including gas costs; HOLD can also defer initial deployment.
+
+```bash
+python experiments/domain_randomization_rl/train_domain_randomization_lp_agent.py \
+  --action-mode compact --decision-stride 1
+```
+
+The categorical head starts with approximately 50% HOLD probability and 50%
+spread across ranges. Both are freely learned thereafter. This removes
+irrelevant center/width choices on HOLD and lets the policy model range choices
+jointly. It does not guarantee higher returns or faster training: the output
+head has 121 logits instead of 33, and stride 1 makes 100 times as many policy
+decisions as the former default stride 100 for the same simulator budget.
+PPO's GAE lambda remains 0.95 per decision, so its physical-time credit horizon
+also changes with stride. Compare rewards, gas spend, hold rate and wall time
+across seeds before choosing an experiment configuration.
+
+Use `--action-mode structured --decision-stride 100` to reproduce the former
+action representation and cadence. New compact policies require retraining;
+saved configurations without `action_mode` still evaluate as structured.
+Larger decision strides remain available and force holds between decisions.
+The HPC launchers expose the same options as `ACTION_MODE` and `DECISION_STRIDE`.
+
 ## Installation
 
 ```bash

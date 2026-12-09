@@ -138,6 +138,8 @@ def test_jobs_find_checkout_and_environment_without_modules(cluster, script, loc
     else:
         assert call["args"][:2] == ["-u", "experiments/domain_randomization_rl/train_domain_randomization_lp_agent.py"]
         assert option(call, "--background-liquidity") == "30000.0"
+        assert option(call, "--action-mode") == "compact"
+        assert option(call, "--decision-stride") == "1"
         cache = Path(call["env"]["MPLCONFIGDIR"])
         assert cache.parent == scratch
         assert cache.is_dir()
