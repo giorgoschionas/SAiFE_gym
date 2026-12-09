@@ -54,20 +54,36 @@ echo "Compact PPO: one fixed-market policy; reward=net_pnl; CPUs=$OMP_NUM_THREAD
 echo "Source market: experiments/wider-positions-drivers/volatility/environment.json"
 echo "Output: $OUTPUT_DIR"
 
-# Additional CLI flags (e.g. --smoke-test) can be supplied after the script path
-# to sbatch. Explicit CLI overrides take precedence over these environment defaults.
-exec python -u "$RUNNER" \
-  --output-dir "$OUTPUT_DIR" \
-  --nominal-sigma "${NOMINAL_SIGMA:-0.03}" \
-  --background-liquidity "${BACKGROUND_LIQUIDITY:-30000}" \
-  --n-steps "${N_STEPS:-10000}" \
-  --decision-stride "${DECISION_STRIDE:-10}" \
-  --total-timesteps "${TOTAL_TIMESTEPS:-100000000}" \
-  --num-trajectories "${NUM_TRAJECTORIES:-100}" \
-  --seed "${SEED:-42}" \
-  --evaluation-seed "${EVALUATION_SEED:-100042}" \
-  --n-eval-episodes "${N_EVAL_EPISODES:-10}" \
-  --convergence-eval-every-rollouts "${CONVERGENCE_EVAL_EVERY_ROLLOUTS:-10}" \
-  --convergence-n-eval-episodes "${CONVERGENCE_N_EVAL_EPISODES:-1}" \
-  --learning-rate "${LEARNING_RATE:-0.0003}" \
-  "$@"
+# In resume mode the checkpoint supplies settings. Pass only explicit environment
+# overrides, so fresh-job defaults cannot silently change the saved experiment.
+resume_from=${RESUME_FROM:-}
+for argument in "$@"; do
+  if [[ "$argument" == --resume-from || "$argument" == --resume-from=* ]]; then
+    resume_from=cli
+  fi
+done
+arguments=(--output-dir "$OUTPUT_DIR")
+if [[ -n "${RESUME_FROM:-}" ]]; then
+  arguments+=(--resume-from "$RESUME_FROM")
+fi
+for setting in \
+  NOMINAL_SIGMA:--nominal-sigma:0.03 \
+  BACKGROUND_LIQUIDITY:--background-liquidity:30000 \
+  N_STEPS:--n-steps:10000 \
+  DECISION_STRIDE:--decision-stride:10 \
+  TOTAL_TIMESTEPS:--total-timesteps:100000000 \
+  NUM_TRAJECTORIES:--num-trajectories:100 \
+  SEED:--seed:42 \
+  EVALUATION_SEED:--evaluation-seed:100042 \
+  N_EVAL_EPISODES:--n-eval-episodes:10 \
+  CONVERGENCE_EVAL_EVERY_ROLLOUTS:--convergence-eval-every-rollouts:10 \
+  CONVERGENCE_N_EVAL_EPISODES:--convergence-n-eval-episodes:1 \
+  CHECKPOINT_EVERY_ROLLOUTS:--checkpoint-every-rollouts:5 \
+  LEARNING_RATE:--learning-rate:0.0003; do
+  IFS=: read -r variable flag fallback <<< "$setting"
+  if [[ -z "$resume_from" || -n "${!variable+x}" ]]; then
+    arguments+=("$flag" "${!variable:-$fallback}")
+  fi
+done
+# Explicit CLI flags override the environment settings above.
+exec python -u "$RUNNER" "${arguments[@]}" "$@"

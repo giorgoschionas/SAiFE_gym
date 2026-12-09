@@ -304,6 +304,7 @@ def test_compact_ppo_job_matches_requested_market_and_cadence(cluster, location)
         "--n-steps": "10000", "--decision-stride": "10",
         "--total-timesteps": "100000000", "--num-trajectories": "100",
         "--seed": "42", "--evaluation-seed": "100042", "--n-eval-episodes": "10",
+        "--checkpoint-every-rollouts": "5",
         "--output-dir": "experiments/results/wider_positions_ppo/bg30000_sigma003/1234",
     }.items():
         assert option(call, flag) == expected
@@ -332,3 +333,28 @@ def test_compact_ppo_job_preserves_overrides_and_passes_smoke_flag(cluster):
     }.items():
         assert option(call, flag) == expected
     assert call["env"]["MPLCONFIGDIR"] == str(cache)
+
+
+@pytest.mark.parametrize("mode", ["environment", "cli", "cli_equals"])
+def test_compact_ppo_resume_inherits_checkpoint_settings(cluster, mode):
+    _, _, _, _, run = cluster
+    source = "prior run with spaces/run_123"
+    overrides = {"TOTAL_TIMESTEPS": "200000000"}
+    arguments = []
+    if mode == "environment":
+        overrides["RESUME_FROM"] = source
+    elif mode == "cli":
+        arguments = ["--resume-from", source]
+    else:
+        arguments = [f"--resume-from={source}"]
+    result, calls = run(COMPACT_PPO_JOB, overrides, script_args=arguments)
+    assert result.returncode == 0, result.stderr
+    call, = calls
+    assert option(call, "--total-timesteps") == "200000000"
+    for flag in ("--n-steps", "--num-trajectories", "--seed", "--decision-stride",
+                 "--nominal-sigma", "--background-liquidity", "--checkpoint-every-rollouts"):
+        assert flag not in call["args"]
+    if mode == "cli_equals":
+        assert f"--resume-from={source}" in call["args"]
+    else:
+        assert option(call, "--resume-from") == source

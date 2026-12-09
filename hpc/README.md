@@ -37,11 +37,12 @@ sbatch hpc/sbatch_train_wider_positions_ppo.sh
 | Simulation | Horizon 1, 10,000 simulator steps |
 | PPO decisions | Every 10 steps; 1,000 opportunities per episode |
 | Training budget | 100 million simulator transitions = 10 million PPO decision transitions, across 100 trajectories |
+| Checkpoints | Every 5 completed PPO updates: every 5 million simulator transitions at the defaults; also at completion and when validation improves |
 | Fixed market | Volatility 0.03, background liquidity 30,000, arrival-rate parameter 300 per side |
 | Capital and costs | Initial wealth 1,000; gas 2 per paid rebalance; first deployment free |
 | Price impact | Token1-notional trade size 250; depth window 10 |
 | Position grid | `tau=50`, `tick_stride=5` |
-| Evaluation | 10 held-out batches; PPO, periodic baseline, and cash at the same fixed market |
+| Evaluation | 10 held-out batches; final PPO, best validation PPO, periodic baseline, and cash at the same fixed market |
 
 The periodic comparison retains the recorded half-width 50 and rebalances every
 100 simulator steps. PPO has more frequent decision opportunities and chooses
@@ -77,9 +78,60 @@ Results go to
 (or a `smoke_<timestamp>` directory for smoke mode). `OUTPUT_DIR` overrides the
 parent directory. Each run saves `config.json`, `nominal_ppo.zip`,
 `nominal_vecnormalize.pkl`, `nominal_convergence.csv`, `evaluation.csv`, and
-`summary.json`. Convergence evaluation uses the same fixed market; disable it
-with `CONVERGENCE_EVAL_EVERY_ROLLOUTS=0` if desired. New submissions start fresh
-training runs rather than resuming a checkpoint.
+`summary.json`. Validation selects the best policy by mean net PnL and also saves
+`best_nominal_ppo.zip` with `best_nominal_vecnormalize.pkl`. Its market is the same,
+but its seed range is separate from the final evaluation paths. Validation runs
+after completed updates, every 10 updates and at completion. Disable validation
+and best-policy selection with `CONVERGENCE_EVAL_EVERY_ROLLOUTS=0`; periodic and
+final checkpoints still work.
+
+### Resume or extend compact PPO training
+
+Each immutable `checkpoints/step_<simulator-transitions>/` directory contains the
+model (including optimizer state), matching observation normalization, training
+counters, experiment configuration, and the best policy found so far. A run's
+`latest.json` points to its latest complete checkpoint. Snapshot files are written
+together before that pointer changes, so interrupted writes leave the previous
+checkpoint available. `CHECKPOINT_EVERY_ROLLOUTS` changes the interval (default 5).
+
+To recover an interrupted job with its original total target:
+
+```bash
+sbatch hpc/sbatch_train_wider_positions_ppo.sh \
+  --resume-from /path/to/previous/run_YYYYMMDD_HHMMSS
+```
+
+To extend a completed 100-million-transition run to 200 million:
+
+```bash
+sbatch hpc/sbatch_train_wider_positions_ppo.sh \
+  --resume-from /path/to/previous/run_YYYYMMDD_HHMMSS \
+  --total-timesteps 200000000
+```
+
+The second command trains for **100 million additional simulator transitions**.
+The target always includes work already completed in the selected checkpoint.
+Targets must be multiples of `n_steps * num_trajectories` (one million at the
+defaults), because checkpoints represent complete PPO updates. An already-met
+target skips training and regenerates final evaluations; a lower target is rejected.
+`--resume-from` also accepts `latest.json` or a specific checkpoint directory.
+The `RESUME_FROM` environment variable is equivalent to the CLI option.
+
+Resume inherits the saved market, cadence, training seed and learning settings.
+Conflicting experiment settings are rejected. The total target, output directory,
+checkpoint interval and validation frequency may change. Explicit environment
+variables still act as overrides, so remove conflicting exports before resubmitting.
+Without `--resume-from`/`RESUME_FROM`, a submission starts a fresh policy with the
+original 100-million-transition default budget.
+
+Each resumed segment writes a new run directory and `resume.json` records its
+source and starting count; the previous run is preserved. Its convergence CSV
+contains that segment's evaluations with cumulative training counts. Resume restores
+model weights, optimizer and normalization state, but starts fresh seeded market
+episodes: it is not a bit-for-bit continuation of simulator/RNG state. Use the
+latest checkpoint to continue learning and the best policy for final comparisons.
+Resume requires the new checkpoint directories, rather than a legacy standalone
+model ZIP. Keep checkpoints on shared storage accessible to subsequent Slurm jobs.
 
 ## Private cluster settings
 

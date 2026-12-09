@@ -58,6 +58,9 @@ This uses the recorded volatility market with 10,000 simulator steps per
 horizon, compact `Discrete(121)` actions, and a PPO decision every 10 steps.
 The reward is net PnL, matching the market-driver curves. The 100-million-step
 simulator budget gives 10 million PPO decision transitions across 100 paths.
+Checkpoints are saved every five completed PPO updates, and `--resume-from`
+continues from a previous run toward the requested total budget. The best policy
+is selected on validation paths separate from the final evaluation paths.
 The periodic comparison retains half-width 50 and a 100-step rebalance interval.
 [Job settings, smoke check, and saved outputs](../../hpc/README.md#compact-ppo-in-the-wider-positions-market)
 
