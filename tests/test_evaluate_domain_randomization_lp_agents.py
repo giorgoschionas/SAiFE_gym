@@ -86,9 +86,27 @@ def test_grid_preserves_old_seeds_and_is_stable_across_subsets(run_dir, tmp_path
         "--n-steps-values", "5000", "10000",
     ))
     assert all(j["regime_seed"] == original["regime_seed"] for j in subset)
-    assert [j["args"]["decision_stride"] for j in subset] == [500, 1000]
+    assert [j["args"]["decision_stride"] for j in subset] == [5, 10]
     assert [j["args"]["periodic_rebalance_every"] for j in subset] == [500, 1000]
-    assert all(j["args"]["max_agent_decisions_per_episode"] == 10 for j in subset)
+    assert all(j["args"]["max_agent_decisions_per_episode"] == 1000 for j in subset)
+
+
+@pytest.mark.parametrize("mode", [None, "compact", "structured"])
+def test_saved_action_mode_and_legacy_timing_are_preserved(run_dir, tmp_path, mode):
+    path = run_dir / "config.json"
+    config = json.loads(path.read_text())
+    config["decision_stride"] = 100
+    if mode is None:
+        del config["action_mode"]
+    else:
+        config["action_mode"] = mode
+    path.write_text(json.dumps(config))
+    original = path.read_bytes()
+    loaded = evaluation.load_config(run_dir)
+    args = evaluation.resolution_args(loaded, 5000, options(run_dir, tmp_path))
+    assert args.action_mode == (mode or "structured")
+    assert args.decision_stride == 500
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize("extra", [

@@ -85,6 +85,7 @@ def parse_args(argv=None):
 
 def load_config(run_dir):
     config = json.loads((run_dir / "config.json").read_text())
+    config.setdefault("action_mode", "structured")
     # Old runs predate the configurable background and always used 100,000.
     config["background_liquidity"] = validate_background_liquidity(
         config.get("background_liquidity", DEFAULT_BACKGROUND_LIQUIDITY)
@@ -103,6 +104,7 @@ def load_config(run_dir):
 def resolution_args(config, n_steps, cli):
     args = training.parse_args([])
     vars(args).update(config)
+    args.action_mode = config.get("action_mode", "structured")
     if n_steps < 1 or config["n_steps"] < 1:
         raise ValueError("simulator step counts must be positive")
     for name in ("decision_stride", "periodic_rebalance_every"):

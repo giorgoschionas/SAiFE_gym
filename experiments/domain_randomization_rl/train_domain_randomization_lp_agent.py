@@ -20,6 +20,7 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/saife_matplotlib")
 os.makedirs(os.environ["MPLCONFIGDIR"], exist_ok=True)
 
 import numpy as np
+import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.vec_env import VecEnv, VecNormalize
@@ -84,7 +85,7 @@ from SAiFE_gym.stochastic_processes.midprice_models import (  # noqa: E402
 from SAiFE_gym.stochastic_processes.price_impact_models import (  # noqa: E402
     LiquidityDepthUniswapV3PriceImpact,
 )
-from SAiFE_gym.wrappers import StructuredMultiDiscreteVecEnv  # noqa: E402
+from SAiFE_gym.wrappers import CompactDiscreteVecEnv, StructuredMultiDiscreteVecEnv  # noqa: E402
 
 
 DEFAULT_EVALUATION_SEED = SEED + 100_000
@@ -133,12 +134,16 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--decision-stride",
         type=int,
-        default=100,
+        default=1,
         help=(
-            "Number of simulator steps per PPO decision. The agent acts on "
-            "the first simulator step and forced hold is used for the "
-            "remaining steps in the decision window."
+            "Number of simulator steps per PPO decision. Default 1 lets PPO "
+            "learn when to hold or rebalance. Larger values force holds after "
+            "the first step of each decision window."
         ),
+    )
+    parser.add_argument(
+        "--action-mode", choices=("compact", "structured"), default="compact",
+        help="Unique HOLD/range actions (default), or the legacy center/width/hold heads.",
     )
     parser.add_argument("--tau", type=int, default=50)
     parser.add_argument("--tick-stride", type=int, default=5)
@@ -253,9 +258,12 @@ def apply_smoke_overrides(args: argparse.Namespace) -> None:
     if not args.smoke_test:
         return
 
-    args.total_timesteps = 2 * args.decision_stride
+    if args.decision_stride < 1:
+        raise ValueError("decision_stride must be positive")
+    # Exercise holds, subsequent decisions and autoreset even at stride=1.
+    args.n_steps = ((8 + args.decision_stride - 1) // args.decision_stride) * args.decision_stride
+    args.total_timesteps = 2 * args.n_steps
     args.num_trajectories = 2
-    args.n_steps = args.decision_stride
     args.n_eval_episodes = 1
     args.eval_in_distribution_sigma_values = [0.030]
     args.eval_in_distribution_arrival_rate_values = [300.0]
@@ -657,11 +665,24 @@ def zero_agent_decision_diagnostics(args: argparse.Namespace) -> dict[str, float
     }
 
 
+def make_action_env(vec_env: VecEnv, args: argparse.Namespace) -> VecEnv:
+    """Share action-id semantics between training and all evaluation paths.
+
+    Configurations predating action_mode used the structured representation.
+    """
+    mode = getattr(args, "action_mode", "structured")
+    if mode == "compact":
+        return CompactDiscreteVecEnv(vec_env, args.tau, args.tick_stride)
+    if mode == "structured":
+        return StructuredMultiDiscreteVecEnv(vec_env, args.tau, args.tick_stride)
+    raise ValueError(f"unknown action_mode: {mode!r}")
+
+
 def build_ppo(env, args: argparse.Namespace) -> tuple[PPO, object, Optional[VecNormalize]]:
     vec_env = wrap_env(env, normalise_obs=args.normalise_obs)
     vec_normalize = vec_env if isinstance(vec_env, VecNormalize) else None
     decision_env = DecisionStrideVecEnv(vec_env, args.decision_stride)
-    ppo_env = StructuredMultiDiscreteVecEnv(decision_env, args.tau, args.tick_stride)
+    ppo_env = make_action_env(decision_env, args)
     rollout_size = ppo_rollout_steps(args) * args.num_trajectories
     batch_size = min(max(64, rollout_size // 16), rollout_size)
     policy_kwargs = dict(net_arch=dict(pi=[256, 256], vf=[256, 256]))
@@ -679,6 +700,12 @@ def build_ppo(env, args: argparse.Namespace) -> tuple[PPO, object, Optional[VecN
         gamma=1.0,
         seed=args.seed,
     )
+    if isinstance(ppo_env, CompactDiscreteVecEnv):
+        # With near-zero initial logits, give HOLD half the probability mass
+        # instead of 1 / num_actions. The other half explores all ranges.
+        # This is only initialization; PPO learns all logits without a constraint.
+        with torch.no_grad():
+            model.policy.action_net.bias[0] = np.log(ppo_env.num_actions - 1)
     return model, ppo_env, vec_normalize
 
 
@@ -841,11 +868,9 @@ def evaluate_ppo(
         episode_seed = regime_seed + episode_idx
         env = (env_factory or make_fixed_env)(args, params, seed=episode_seed)
         sb3_env = StableBaselinesAMMEnvironment(env)
-        action_wrapper = StructuredMultiDiscreteVecEnv(
-            sb3_env,
-            args.tau,
-            args.tick_stride,
-        )
+        action_wrapper = make_action_env(sb3_env, args)
+        if model.action_space != action_wrapper.action_space:
+            raise ValueError("saved policy action space does not match action_mode/tau/tick_stride")
         obs, _ = env.reset(seed=episode_seed)
         cumulative_reward = np.zeros(env.num_trajectories)
         behavior.begin_episode(env.num_trajectories)
@@ -856,8 +881,8 @@ def evaluate_ppo(
             if step_idx % args.decision_stride == 0:
                 flat_obs = sb3_env._flatten_obs(obs)
                 model_obs = normalize_obs(flat_obs, vec_normalize)
-                structured_action, _ = model.predict(model_obs, deterministic=True)
-                action = action_wrapper.unscale(structured_action)
+                policy_action, _ = model.predict(model_obs, deterministic=True)
+                action = action_wrapper.unscale(policy_action)
                 decision_behavior.record_decision(obs, action)
             else:
                 action = hold_action

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+import torch
 from stable_baselines3 import PPO
 
 from experiments.domain_randomization_rl import train_domain_randomization_lp_agent as training
@@ -768,7 +769,8 @@ def test_domain_randomized_script_parser_defaults_use_expected_configuration():
 
     assert args.output_dir == "experiments/results/domain_randomized_ppo"
     assert args.n_steps == 1000
-    assert args.decision_stride == 100
+    assert args.decision_stride == 1
+    assert args.action_mode == "compact"
     assert args.tau == 50
     assert args.tick_stride == 5
     assert args.alpha3 == 4000.0
@@ -794,9 +796,9 @@ def test_decision_stride_defaults_derive_ppo_training_budget():
 
     validate_and_derive_decision_timing(args)
 
-    assert args.max_agent_decisions_per_episode == 10
-    assert args.ppo_n_steps == 10
-    assert args.ppo_total_timesteps == 100_000
+    assert args.max_agent_decisions_per_episode == 1000
+    assert args.ppo_n_steps == 1000
+    assert args.ppo_total_timesteps == 10_000_000
 
 
 @pytest.mark.parametrize(
@@ -825,11 +827,7 @@ def test_domain_randomized_script_defaults_propagate_to_environment_and_action_s
 
     env = make_fixed_env(args, params, seed=123)
     state, _ = env.reset(seed=123)
-    ppo_env = StructuredMultiDiscreteVecEnv(
-        StableBaselinesAMMEnvironment(env),
-        args.tau,
-        args.tick_stride,
-    )
+    ppo_env = training.make_action_env(StableBaselinesAMMEnvironment(env), args)
 
     assert env.initial_wealth == 1_000.0
     np.testing.assert_array_equal(state[POOL_LIQUIDITY_ARRAY_KEY], 30_000.0)
@@ -839,7 +837,7 @@ def test_domain_randomized_script_defaults_propagate_to_environment_and_action_s
     assert args.tick_stride == 5
     np.testing.assert_array_equal(env.action_space.low, [-50.0, -49.0, -1.0])
     np.testing.assert_array_equal(env.action_space.high, [49.0, 50.0, 1.0])
-    np.testing.assert_array_equal(ppo_env.action_space.nvec, [21, 10, 2])
+    assert ppo_env.action_space.n == 121
     np.testing.assert_array_equal(state[PORTFOLIO_VALUE_KEY], [1_000.0, 1_000.0])
     np.testing.assert_array_equal(
         state[LP_TICK_LOWER_KEY],
@@ -1452,3 +1450,70 @@ def test_ppo_smoke_learns_on_domain_randomized_env():
 
     np.testing.assert_array_equal(model.action_space.nvec, np.array([11, 5, 2]))
     model.learn(total_timesteps=10)
+
+
+@pytest.mark.parametrize("mode", ["compact", "structured"])
+@pytest.mark.parametrize("normalise", [False, True])
+@pytest.mark.parametrize("num_trajectories", [1, 3])
+def test_action_modes_train_reload_and_evaluate_consistently(
+    tmp_path, mode, normalise, num_trajectories,
+):
+    args = parse_args([
+        "--action-mode", mode, "--num-trajectories", str(num_trajectories),
+        "--n-steps", "8", "--total-timesteps", str(16 * num_trajectories),
+        "--tau", "5", "--tick-stride", "2", "--n-eval-episodes", "1",
+        "--periodic-width", "5", "--convergence-eval-every-rollouts", "0",
+    ])
+    args.normalise_obs = normalise
+    validate_and_derive_decision_timing(args)
+    env = create_test_amm_env(num_trajectories=num_trajectories, n_steps=8)
+    model, wrapped, stats = training.build_ppo(env, args)
+    model.verbose = 0
+    model.n_epochs = 1
+    if mode == "compact":
+        with torch.no_grad():
+            probabilities = model.policy.get_distribution(
+                torch.zeros((num_trajectories, len(DEFAULT_OBS_KEYS)), device=model.device)
+            ).distribution.probs.cpu().numpy()
+        np.testing.assert_allclose(probabilities[:, 0], 0.5)
+        np.testing.assert_allclose(probabilities[:, 1:].sum(axis=1), 0.5)
+        initial_weights = model.policy.action_net.weight.detach().clone()
+    model.learn(total_timesteps=args.total_timesteps)
+    assert model.num_timesteps == args.total_timesteps
+    assert all(torch.isfinite(p).all() for p in model.policy.parameters())
+    if mode == "compact":
+        assert not torch.equal(initial_weights, model.policy.action_net.weight)
+    model.save(tmp_path / "ppo")
+    loaded = PPO.load(tmp_path / "ppo")
+    obs = wrapped.reset()
+    np.testing.assert_array_equal(
+        model.predict(obs, deterministic=True)[0], loaded.predict(obs, deterministic=True)[0],
+    )
+    if stats is not None:
+        from stable_baselines3.common.vec_env import VecNormalize
+        stats.save(tmp_path / "stats.pkl")
+        restored_stats = VecNormalize.load(
+            tmp_path / "stats.pkl",
+            StableBaselinesAMMEnvironment(create_test_amm_env(num_trajectories=num_trajectories, n_steps=8)),
+        )
+        restored_stats.training = False
+    else:
+        restored_stats = None
+    # Historical configuration namespaces without action_mode also work.
+    if mode == "structured":
+        del args.action_mode
+    params = DomainParameters(sigma=0.03, arrival_rate=300)
+    factory = lambda a, p, seed: create_test_amm_env(a.num_trajectories, a.n_steps, seed)
+    expected = training.evaluate_ppo(
+        "test", model, stats, params, "in_distribution", args, 42, env_factory=factory,
+    )
+    actual = training.evaluate_ppo(
+        "test", loaded, restored_stats, params, "in_distribution", args, 42, env_factory=factory,
+    )
+    assert actual == expected
+    assert actual["agent_decision_stride"] == 1
+    assert actual["agent_decisions_per_episode"] == 8
+    assert np.isfinite(actual["mean_running_inventory_objective"])
+    wrapped.close()
+    if restored_stats is not None:
+        restored_stats.close()
