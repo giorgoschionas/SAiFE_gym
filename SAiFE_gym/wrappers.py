@@ -47,6 +47,29 @@ def build_discrete_action_table(tau: int, tick_stride: int = 1) -> np.ndarray:
     return np.asarray(actions, dtype=np.float32)
 
 
+def build_compact_action_table(tau: int, tick_stride: int = 1) -> np.ndarray:
+    """One HOLD plus each distinct range reachable by the structured action.
+
+    Retain the legacy center/half-width grid and its boundary clipping, but
+    collapse duplicate ranges and all center/width combinations of HOLD.
+    Rebalance rows are ordered lexicographically by (lower, upper); this order
+    is part of the saved-policy interface. Construction is vectorized and
+    happens once, not on each simulator step.
+    """
+    tau, tick_stride = _validate_action_table_args(tau, tick_stride)
+    centers, widths = np.meshgrid(
+        _offset_grid(tau, tick_stride), _half_width_grid(tau, tick_stride),
+        indexing="ij",
+    )
+    ranges = np.stack([
+        np.clip(centers - widths, -tau, tau - 1),
+        np.clip(centers + widths, -tau + 1, tau),
+    ], axis=-1).reshape(-1, 2)
+    ranges = np.unique(ranges, axis=0)
+    rebalances = np.column_stack([ranges, -np.ones(len(ranges), dtype=np.float32)])
+    return np.vstack([[0.0, 1.0, 1.0], rebalances]).astype(np.float32)
+
+
 class DiscreteActionWrapper(gymnasium.ActionWrapper):
     """Expose discrete hold/rebalance actions for a batched ``AMMEnvironment``.
 
@@ -86,9 +109,11 @@ class DiscreteActionWrapper(gymnasium.ActionWrapper):
 class DiscreteActionVecEnv(VecEnv):
     """Expose a discrete action space for SB3 VecEnv AMM training."""
 
+    _build_action_table = staticmethod(build_discrete_action_table)
+
     def __init__(self, vec_env: VecEnv, tau: int, tick_stride: int = 1):
         self._wrapped = vec_env
-        self.action_table = build_discrete_action_table(tau, tick_stride)
+        self.action_table = self._build_action_table(tau, tick_stride)
         self.num_actions = len(self.action_table)
         action_space = gymnasium.spaces.Discrete(self.num_actions)
         super().__init__(vec_env.num_envs, vec_env.observation_space, action_space)
@@ -138,6 +163,30 @@ class DiscreteActionVecEnv(VecEnv):
 
     def get_images(self) -> Sequence[np.ndarray]:
         return self._wrapped.get_images()
+
+
+class CompactDiscreteVecEnv(DiscreteActionVecEnv):
+    """A unique HOLD and unique structured ranges, with one categorical head.
+
+    Unlike a Cartesian center/width/hold action, each action id has a distinct
+    effect. All ranges reachable by ``StructuredMultiDiscreteVecEnv`` remain
+    reachable. With tau=50 and tick_stride=5 this exposes Discrete(121), versus
+    420 structured action combinations (33 logits in three heads).
+    """
+
+    _build_action_table = staticmethod(build_compact_action_table)
+
+    def unscale(self, actions: int | np.ndarray) -> np.ndarray:
+        indices = np.asarray(actions)
+        if indices.ndim == 0:
+            indices = indices.reshape(1)
+        if indices.shape != (self.num_envs,):
+            raise ValueError(f"expected action shape ({self.num_envs},), got {indices.shape}")
+        if not np.issubdtype(indices.dtype, np.integer):
+            raise ValueError("action ids must be integers")
+        if np.any((indices < 0) | (indices >= self.num_actions)):
+            raise ValueError(f"action ids must be in [0, {self.num_actions})")
+        return self.action_table[indices].copy()
 
 
 class StructuredMultiDiscreteVecEnv(VecEnv):

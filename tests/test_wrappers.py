@@ -13,10 +13,15 @@ from SAiFE_gym.gym.StableBaselinesAMMEnvironment import (
 from SAiFE_gym.stochastic_processes.arrival_models import PoissonArrivalModel
 from SAiFE_gym.stochastic_processes.midprice_models import BrownianMotionMidpriceModel
 from SAiFE_gym.wrappers import (
+    CompactDiscreteVecEnv,
     DiscreteActionVecEnv,
     DiscreteActionWrapper,
     StructuredMultiDiscreteVecEnv,
     build_discrete_action_table,
+    build_compact_action_table,
+)
+from SAiFE_gym.gym.index_names import (
+    LP_TICK_LOWER_KEY, LP_TICK_UPPER_KEY, PORTFOLIO_VALUE_KEY,
 )
 
 
@@ -305,3 +310,62 @@ class TestStructuredMultiDiscreteVecEnv:
         wrapped.step_async(actions)
 
         np.testing.assert_array_equal(sb_env.actions, wrapped.unscale(actions))
+
+
+class TestCompactDiscreteVecEnv:
+    @pytest.mark.parametrize("tau,stride", [(1, 1), (5, 1), (5, 2), (5, 9), (50, 5)])
+    def test_exhaustive_legacy_range_coverage_with_no_duplicate_actions(self, tau, stride):
+        legacy = StructuredMultiDiscreteVecEnv(RecordingVecEnv(), tau, stride)
+        centers, widths = np.meshgrid(
+            np.arange(len(legacy.center_offsets)), np.arange(len(legacy.half_widths)),
+            indexing="ij",
+        )
+        actions = np.column_stack([centers.ravel(), widths.ravel(), np.zeros(centers.size)])
+        reachable = np.unique(legacy.unscale(actions), axis=0)
+        table = build_compact_action_table(tau, stride)
+        np.testing.assert_array_equal(table[0], [0, 1, 1])
+        np.testing.assert_array_equal(table[1:], reachable)
+        assert len(np.unique(table, axis=0)) == len(table)
+        assert np.count_nonzero(table[:, 2] > 0) == 1
+        assert np.all(table[1:, 0] < table[1:, 1])
+        if tau == 50:
+            assert table.shape == (121, 3)
+
+    @pytest.mark.parametrize("num_envs", [1, 3])
+    def test_hold_and_rebalance_are_independent_per_path_and_hold_is_free(self, num_envs):
+        raw = create_test_amm_env(num_trajectories=num_envs, n_steps=8)
+        wrapped = CompactDiscreteVecEnv(StableBaselinesAMMEnvironment(raw), tau=5)
+        wrapped.reset()
+        # First deployment is free; thereafter market and fees are constant.
+        wrapped.step(np.ones(num_envs, dtype=np.int64))
+        wealth = raw.state[PORTFOLIO_VALUE_KEY].copy()
+        lower = raw.state[LP_TICK_LOWER_KEY].copy()
+        upper = raw.state[LP_TICK_UPPER_KEY].copy()
+        wrapped.step(np.zeros(num_envs, dtype=np.int64))
+        np.testing.assert_array_equal(raw.state[LP_TICK_LOWER_KEY], lower)
+        np.testing.assert_array_equal(raw.state[LP_TICK_UPPER_KEY], upper)
+        np.testing.assert_allclose(raw.state[PORTFOLIO_VALUE_KEY], wealth)
+        actions = np.zeros(num_envs, dtype=np.int64)
+        actions[-1] = wrapped.num_actions - 1
+        wrapped.step(actions)
+        expected = wealth.copy()
+        expected[-1] -= raw.model_dynamics.gas_cost
+        np.testing.assert_allclose(raw.state[PORTFOLIO_VALUE_KEY], expected)
+        np.testing.assert_array_equal(raw.state[LP_TICK_LOWER_KEY][:-1], lower[:-1])
+        assert raw.state[LP_TICK_LOWER_KEY][-1] != lower[-1]
+
+    @pytest.mark.parametrize("actions", [np.array([-1, 0]), np.array([999, 0]),
+                                          np.array([0.5, 0]), np.array([[0], [1]])])
+    def test_rejects_invalid_action_ids(self, actions):
+        wrapped = CompactDiscreteVecEnv(RecordingVecEnv(), tau=5)
+        with pytest.raises(ValueError):
+            wrapped.unscale(actions)
+
+    def test_every_step_is_a_decision_without_forced_holds(self):
+        raw = RecordingVecEnv(num_envs=2)
+        wrapped = CompactDiscreteVecEnv(DecisionStrideVecEnv(raw, stride=1), tau=5)
+        wrapped.reset()
+        for actions in [np.array([1, 0]), np.array([0, 2]), np.array([3, 4])]:
+            wrapped.step(actions)
+            np.testing.assert_array_equal(raw.recorded_actions[-1], wrapped.unscale(actions))
+        assert raw.step_count == 3
