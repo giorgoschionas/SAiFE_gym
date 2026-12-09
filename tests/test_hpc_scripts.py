@@ -18,6 +18,7 @@ JOBS = (
     "sbatch_aggregate_domain_randomized_seed_sweep.sh",
 )
 DEFAULT_RESULTS = "experiments/results/domain_randomized_ppo"
+COMPACT_PPO_JOB = "sbatch_train_wider_positions_ppo.sh"
 
 
 @pytest.fixture
@@ -25,6 +26,8 @@ def cluster(tmp_path):
     project = tmp_path / "checkout with spaces"
     (project / "experiments/domain_randomization_rl").mkdir(parents=True)
     (project / "experiments/domain_randomization_rl/train_domain_randomization_lp_agent.py").touch()
+    (project / "experiments/wider-positions-drivers").mkdir()
+    (project / "experiments/wider-positions-drivers/train_compact_ppo.py").touch()
     (project / "requirements.txt").touch()
     shutil.copytree(HPC, project / "hpc", ignore=shutil.ignore_patterns(".env"))
     capture = tmp_path / "python_calls.jsonl"
@@ -39,7 +42,7 @@ def cluster(tmp_path):
         f"#!{sys.executable}\n"
         "import json, os, pathlib, shlex, shutil, sys\n"
         "keys = ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS', "
-        "'NUMEXPR_NUM_THREADS', 'PYTHONUNBUFFERED', 'MPLCONFIGDIR')\n"
+        "'NUMEXPR_NUM_THREADS', 'PYTHONUNBUFFERED', 'MPLCONFIGDIR', 'CUDA_VISIBLE_DEVICES')\n"
         "modules = pathlib.Path(os.environ['MODULE_CALLS'])\n"
         "record = {'args': sys.argv[1:], 'cwd': os.getcwd(), "
         "'env': {key: os.environ.get(key) for key in keys}, "
@@ -78,7 +81,7 @@ def cluster(tmp_path):
         "SLURM_NTASKS": "16",
     }
 
-    def run(script, overrides=None, *, cwd=None, staged=False):
+    def run(script, overrides=None, *, cwd=None, staged=False, script_args=()):
         invocation_env = env | (overrides or {})
         invocation_env = {k: str(v) for k, v in invocation_env.items() if v is not None}
         source = project / "hpc" / script
@@ -86,7 +89,7 @@ def cluster(tmp_path):
             source = tmp_path / "scheduler_copy.sh"
             shutil.copy2(project / "hpc" / script, source)
         result = subprocess.run(
-            ["/bin/bash", str(source)],
+            ["/bin/bash", str(source), *script_args],
             cwd=cwd or tmp_path,
             env=invocation_env,
             text=True,
@@ -153,7 +156,7 @@ def test_jobs_find_checkout_and_environment_without_modules(cluster, script, loc
             assert option(call, "--total-timesteps") == "10000000"
 
 
-@pytest.mark.parametrize("script", (*JOBS, "setup_env.sh"))
+@pytest.mark.parametrize("script", (*JOBS, COMPACT_PPO_JOB, "setup_env.sh"))
 def test_explicit_module_is_loaded_before_python(cluster, script):
     _, _, _, _, run = cluster
     result, calls = run(script, {
@@ -165,7 +168,7 @@ def test_explicit_module_is_loaded_before_python(cluster, script):
     assert all(call["modules"] == ["purge", "load python/example"] for call in calls)
 
 
-@pytest.mark.parametrize("script", (*JOBS, "setup_env.sh"))
+@pytest.mark.parametrize("script", (*JOBS, COMPACT_PPO_JOB, "setup_env.sh"))
 @pytest.mark.parametrize("failure", ["checkout", "environment", "module_unavailable", "module_load"])
 def test_missing_prerequisites_stop_before_python(cluster, script, failure):
     project, _, _, _, run = cluster
@@ -263,7 +266,7 @@ def test_setup_creates_environment_using_its_checkout_from_another_directory(clu
 def test_periodic_job_uses_allocated_processes_and_shared_output(cluster, script, driver):
     project, _, _, _, run = cluster
     runner = "experiments/wider-positions-drivers/fine_volatility_sweep.py"
-    (project / runner).parent.mkdir()
+    (project / runner).parent.mkdir(exist_ok=True)
     (project / runner).touch()
     # Emulate a cluster login profile that defines an unexported module function.
     profile = project / "shell_profile"
@@ -277,3 +280,55 @@ def test_periodic_job_uses_allocated_processes_and_shared_output(cluster, script
     assert calls[0]["modules"] == ["purge", "load python/example"]
     assert calls[0]["args"] == ["-u", runner, "--driver", driver, "--workers", "8", "--output-dir", "output with spaces"]
     assert calls[0]["env"]["OPENBLAS_NUM_THREADS"] == calls[0]["env"]["OMP_NUM_THREADS"] == "1"
+
+
+@pytest.mark.parametrize("location", ["submission", "explicit", "working_directory"])
+def test_compact_ppo_job_matches_requested_market_and_cadence(cluster, location):
+    project, scratch, make_venv, _, run = cluster
+    overrides = {"SLURM_CPUS_PER_TASK": "8", "SLURM_NTASKS": "1"}
+    if location == "explicit":
+        external = project.parent / "external environment"
+        make_venv(external)
+        overrides.update(SAIFE_PROJECT_DIR=project, SAIFE_VENV_DIR=external,
+                         SLURM_SUBMIT_DIR=project.parent)
+    elif location == "working_directory":
+        overrides.update(SLURM_SUBMIT_DIR=None, SAIFE_VENV_DIR="venv")
+    result, calls = run(COMPACT_PPO_JOB, overrides, cwd=project, staged=True)
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["args"][:2] == ["-u", "experiments/wider-positions-drivers/train_compact_ppo.py"]
+    assert call["cwd"] == str(project)
+    for flag, expected in {
+        "--nominal-sigma": "0.03", "--background-liquidity": "30000",
+        "--n-steps": "10000", "--decision-stride": "10",
+        "--total-timesteps": "100000000", "--num-trajectories": "100",
+        "--seed": "42", "--evaluation-seed": "100042", "--n-eval-episodes": "10",
+        "--output-dir": "experiments/results/wider_positions_ppo/bg30000_sigma003/1234",
+    }.items():
+        assert option(call, flag) == expected
+    assert call["env"]["OMP_NUM_THREADS"] == call["env"]["MKL_NUM_THREADS"] == "8"
+    assert call["env"]["OPENBLAS_NUM_THREADS"] == call["env"]["NUMEXPR_NUM_THREADS"] == "8"
+    assert call["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    assert Path(call["env"]["MPLCONFIGDIR"]).parent == scratch
+
+
+def test_compact_ppo_job_preserves_overrides_and_passes_smoke_flag(cluster):
+    project, _, _, _, run = cluster
+    cache = project / "cache with spaces"
+    result, calls = run(COMPACT_PPO_JOB, {
+        "OUTPUT_DIR": "results with spaces", "MPLCONFIGDIR": cache,
+        "DECISION_STRIDE": "100", "TOTAL_TIMESTEPS": "20000", "SEED": "43",
+        "BACKGROUND_LIQUIDITY": "45000", "NOMINAL_SIGMA": "0.04",
+    }, staged=True, script_args=["--smoke-test"])
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["args"][-1] == "--smoke-test"
+    for flag, expected in {
+        "--output-dir": "results with spaces", "--decision-stride": "100",
+        "--total-timesteps": "20000", "--seed": "43",
+        "--background-liquidity": "45000", "--nominal-sigma": "0.04",
+    }.items():
+        assert option(call, flag) == expected
+    assert call["env"]["MPLCONFIGDIR"] == str(cache)

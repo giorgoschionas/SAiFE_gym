@@ -45,6 +45,22 @@ horizon and the risk sweep has 1,000, so compare widths **within a sweep**.
 Run the commands from the repository root with the project dependencies installed.
 [Installation](../../README.md#installation)
 
+### Train compact-action PPO in the same market
+
+To train one PPO policy at volatility 0.03 and background liquidity 30,000:
+
+```bash
+mkdir -p logs
+sbatch hpc/sbatch_train_wider_positions_ppo.sh
+```
+
+This uses the recorded volatility market with 10,000 simulator steps per
+horizon, compact `Discrete(121)` actions, and a PPO decision every 10 steps.
+The reward is net PnL, matching the market-driver curves. The 100-million-step
+simulator budget gives 10 million PPO decision transitions across 100 paths.
+The periodic comparison retains half-width 50 and a 100-step rebalance interval.
+[Job settings, smoke check, and saved outputs](../../hpc/README.md#compact-ppo-in-the-wider-positions-market)
+
 ### Volatility and background liquidity
 
 On a configured Slurm cluster, submit one job per driver. Each job evaluates

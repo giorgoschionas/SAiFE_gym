@@ -16,6 +16,71 @@ and measures how often the best sampled half-widths strictly increase.
 
 To resume either periodic job, set `OUTPUT_DIR` to its original run directory and resubmit the same script. The job reuses completed batches. If another sweep is still writing there, the new job exits before processing any batches.
 
+## Compact PPO in the wider-positions market
+
+Train one fixed-market PPO policy at volatility **0.03** and background liquidity
+**30,000**, using the [recorded volatility experiment](../experiments/wider-positions-drivers/volatility/environment.json).
+The dedicated runner trains on **net PnL**, with zero inventory penalty, and
+does not train a second domain-randomized policy.
+
+After the one-time environment setup below, submit from the checkout root:
+
+```bash
+mkdir -p logs
+sbatch hpc/sbatch_train_wider_positions_ppo.sh
+```
+
+| Setting | Default |
+| --- | --- |
+| Resources | One CPU process, 16 CPUs, 16 GB RAM, 48-hour limit |
+| Policy actions | Compact `Discrete(121)`: HOLD plus 120 distinct ranges |
+| Simulation | Horizon 1, 10,000 simulator steps |
+| PPO decisions | Every 10 steps; 1,000 opportunities per episode |
+| Training budget | 100 million simulator transitions = 10 million PPO decision transitions, across 100 trajectories |
+| Fixed market | Volatility 0.03, background liquidity 30,000, arrival-rate parameter 300 per side |
+| Capital and costs | Initial wealth 1,000; gas 2 per paid rebalance; first deployment free |
+| Price impact | Token1-notional trade size 250; depth window 10 |
+| Position grid | `tau=50`, `tick_stride=5` |
+| Evaluation | 10 held-out batches; PPO, periodic baseline, and cash at the same fixed market |
+
+The periodic comparison retains the recorded half-width 50 and rebalances every
+100 simulator steps. PPO has more frequent decision opportunities and chooses
+whether to HOLD; this comparison does not constrain the policies to the same
+rebalance schedule. The reward is implemented as `RunningInventoryPenalty(0)`,
+which equals the change in wealth including fees and gas. The saved
+`mean_running_inventory_objective` therefore equals `mean_pnl_per_path`.
+
+The job honors `SAIFE_PROJECT_DIR`, `SAIFE_VENV_DIR`, and `SAIFE_PYTHON_MODULE`
+as described below. Thread limits follow `SLURM_CPUS_PER_TASK`. Override the
+budget, batch size, or cadence at submission, for example:
+
+```bash
+sbatch --export=ALL,TOTAL_TIMESTEPS=200000000,NUM_TRAJECTORIES=100,DECISION_STRIDE=10 \
+  hpc/sbatch_train_wider_positions_ppo.sh
+```
+
+For a short pipeline check before the full run:
+
+```bash
+sbatch --cpus-per-task=2 --mem=4G --time=00:10:00 \
+  hpc/sbatch_train_wider_positions_ppo.sh --smoke-test
+```
+
+Smoke mode reduces the simulator resolution, batch size and training budget;
+it checks the pipeline and does not measure policy performance. Additional
+runner flags after the script name override the job's environment defaults.
+Use `python experiments/wider-positions-drivers/train_compact_ppo.py --help`
+for the supported options.
+
+Results go to
+`experiments/results/wider_positions_ppo/bg30000_sigma003/<job-id>/run_<timestamp>/`
+(or a `smoke_<timestamp>` directory for smoke mode). `OUTPUT_DIR` overrides the
+parent directory. Each run saves `config.json`, `nominal_ppo.zip`,
+`nominal_vecnormalize.pkl`, `nominal_convergence.csv`, `evaluation.csv`, and
+`summary.json`. Convergence evaluation uses the same fixed market; disable it
+with `CONVERGENCE_EVAL_EVERY_ROLLOUTS=0` if desired. New submissions start fresh
+training runs rather than resuming a checkpoint.
+
 ## Private cluster settings
 
 For a new checkout:
@@ -62,7 +127,7 @@ See the [Slurm sbatch documentation](https://slurm.schedmd.com/sbatch.html).
 The launchers keep `--export=ALL` so your exported settings reach the jobs.
 Avoid `--export=NONE` when relying on this configuration.
 
-The PPO jobs request 16 tasks for training and each seed replicate, two for
+The domain-randomization PPO jobs request 16 tasks for training and each seed replicate, two for
 the smoke job, and one for aggregation. Their thread limits follow
 `SLURM_NTASKS`. Each periodic LP job requests one task and uses
 `SLURM_CPUS_PER_TASK` simulation workers, each with one numerical-library thread.
