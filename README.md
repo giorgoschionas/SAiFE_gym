@@ -68,6 +68,7 @@ SAiFE_gym/
 │   │   ├── Agent.py
 │   │   ├── BaselineAgents.py
 │   │   ├── PolicyGradientAgent.py
+│   │   ├── PPOAgent.py
 │   │   └── SbAgent.py
 │   ├── gym/
 │   │   ├── AMMEnvironment.py

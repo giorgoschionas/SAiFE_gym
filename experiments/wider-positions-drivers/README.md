@@ -64,6 +64,53 @@ is selected on validation paths separate from the final evaluation paths.
 The periodic comparison retains half-width 50 and a 100-step rebalance interval.
 [Job settings, smoke check, and saved outputs](../../hpc/README.md#compact-ppo-in-the-wider-positions-market)
 
+### Use a trained PPO through `get_action`
+
+`PPOAgent` loads a saved compact policy and its matching observation normalization.
+It accepts the raw simulator state and returns batched
+`[lower_offset, upper_offset, hold_flag]` actions, like the baseline agents:
+
+```python
+import json
+from argparse import Namespace
+from pathlib import Path
+
+from SAiFE_gym.agents.PPOAgent import PPOAgent
+from experiments.domain_randomization_rl.train_domain_randomization_lp_agent import (
+    DomainParameters, make_fixed_env,
+)
+
+run = Path("/path/to/copied/run_directory")
+args = Namespace(**json.loads((run / "config.json").read_text()))
+env = make_fixed_env(
+    args, DomainParameters(args.nominal_sigma, args.nominal_arrival_rate),
+    seed=args.evaluation_seed,
+)
+agent = PPOAgent(env, run, policy="final")
+
+state, _ = env.reset(seed=args.evaluation_seed)
+for _ in range(env.n_steps):
+    action = agent.get_action(state)
+    state, rewards, terminated, truncated, info = env.step(action)
+    if (terminated | truncated).all():
+        break
+env.close()
+```
+
+Use `policy="final"` for the latest/current checkpoint or `policy="best"` (the
+default) for the best validation policy. Both select the matching normalization
+file. A run with `latest.json` loads its latest complete snapshot; a specific
+checkpoint directory or `latest.json` can also be passed directly.
+
+Call `get_action` every simulator step. It infers the step from state time and
+returns HOLD between the saved decision opportunities (every 10 steps for this
+experiment). It runs deterministic neural-network inference by default, freezes
+normalization statistics, and neither steps nor resets the environment. Output
+shape is `(num_trajectories, 3)`, including `(1, 3)` for a single trajectory.
+Resetting the environment automatically resets the cadence. Evaluation batch
+size may differ from training; `tau`, `n_steps`, and `terminal_time` must match
+the saved configuration. This adapter uses the trained network directly.
+
 ### Volatility and background liquidity
 
 On a configured Slurm cluster, submit one job per driver. Each job evaluates
