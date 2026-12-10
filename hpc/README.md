@@ -133,6 +133,54 @@ latest checkpoint to continue learning and the best policy for final comparisons
 Resume requires the new checkpoint directories, rather than a legacy standalone
 model ZIP. Keep checkpoints on shared storage accessible to subsequent Slurm jobs.
 
+### Compare against MultiDiscrete PPO
+
+To repeat the experiment with the existing center/half-width/hold representation:
+
+```bash
+mkdir -p logs
+sbatch hpc/sbatch_train_wider_positions_multidiscrete_ppo.sh
+```
+
+This starts a fresh policy with `MultiDiscrete([21, 10, 2])`, using centers
+`-50, -45, ..., 50`, half-widths `5, 10, ..., 50`, and a HOLD/rebalance head.
+Bounds are clipped to the same `tau=50` window as compact PPO. The 420 encoded
+combinations reach the same 120 distinct rebalance ranges plus HOLD; the
+MultiDiscrete policy uses three categorical heads (33 logits) instead of one
+121-logit head. Both initialize to approximately 50% HOLD probability, although
+their probabilities over individual position ranges differ.
+
+The market, net-PnL reward, eight observations, normalization, hidden networks,
+optimizer settings, seeds, evaluation procedure, and Slurm resources match the
+compact job. The budget remains **100 million simulator transitions**, or
+**10 million PPO decision transitions**: 100 PPO rollout/update cycles with
+100 trajectories, 10,000 steps per episode, and decisions every 10 steps.
+This is a comparison at equal training data, not guaranteed equal wall-clock time.
+
+The job reuses the original launcher and runner, forcing `--action-mode structured`.
+It writes to a separate parent directory by default:
+`experiments/results/wider_positions_ppo_multidiscrete/bg30000_sigma003/<job-id>/run_<timestamp>/`.
+It saves the same model, normalization, convergence, evaluation and checkpoint
+artifacts. All environment and budget overrides described above still apply.
+
+For a short pipeline check:
+
+```bash
+sbatch --cpus-per-task=2 --mem=4G --time=00:10:00 \
+  hpc/sbatch_train_wider_positions_multidiscrete_ppo.sh --smoke-test
+```
+
+Resume an interrupted MultiDiscrete run with:
+
+```bash
+sbatch hpc/sbatch_train_wider_positions_multidiscrete_ppo.sh \
+  --resume-from /path/to/multidiscrete/run_YYYYMMDD_HHMMSS
+```
+
+Action mode is locked on resume: a compact checkpoint cannot initialize this
+job. Submit without `--resume-from`/`RESUME_FROM` to start the new comparison.
+Existing compact checkpoints remain compatible with the original job.
+
 ## Private cluster settings
 
 For a new checkout:

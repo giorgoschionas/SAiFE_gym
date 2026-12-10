@@ -8,6 +8,7 @@ import shutil
 
 import numpy as np
 import pytest
+from gymnasium import spaces
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import VecNormalize
 
@@ -39,6 +40,12 @@ def test_defaults_preserve_the_recorded_market_and_requested_training_setup():
     assert args.train_sigma_range == [0.03, 0.03]
     assert args.train_arrival_rate_range == [300, 300]
     assert args.training_scope == args.evaluation_scope == "nominal_only"
+
+
+def test_multidiscrete_changes_only_the_action_representation():
+    compact = vars(runner.configuration([]))
+    structured = vars(runner.configuration(["--action-mode", "structured"]))
+    assert structured == compact | {"action_mode": "structured"}
 
 
 @pytest.mark.parametrize("paths", [1, 3])
@@ -80,17 +87,18 @@ def test_invalid_configuration_does_not_create_results(tmp_path, options):
     assert not output.exists()
 
 
-def test_smoke_trains_only_fixed_policy_and_saved_artifacts_reload(tmp_path, monkeypatch):
+@pytest.mark.parametrize("action_mode", ["compact", "structured"])
+def test_smoke_trains_only_fixed_policy_and_saved_artifacts_reload(tmp_path, monkeypatch, action_mode):
     def no_randomization(*args, **kwargs):
         pytest.fail("fixed-market job must not train a domain-randomized policy")
     monkeypatch.setattr(training, "make_domain_randomized_env", no_randomization)
     assert runner.main([
         "--smoke-test", "--output-dir", str(tmp_path),
-        "--convergence-eval-every-rollouts", "1",
+        "--convergence-eval-every-rollouts", "1", "--action-mode", action_mode,
     ]) == 0
     directory, = tmp_path.iterdir()
     config = json.loads((directory / "config.json").read_text())
-    assert config["action_mode"] == "compact" and config["inventory_phi"] == 0
+    assert config["action_mode"] == action_mode and config["inventory_phi"] == 0
     assert config["nominal_sigma"] == 0.03 and config["background_liquidity"] == 30000
     assert config["decision_stride"] == 10
     assert not (directory / "domain_randomized_ppo.zip").exists()
@@ -104,14 +112,17 @@ def test_smoke_trains_only_fixed_policy_and_saved_artifacts_reload(tmp_path, mon
         assert float(row["mean_inventory_penalty_per_path"]) == 0
         assert float(row["mean_running_inventory_objective"]) == pytest.approx(float(row["mean_pnl_per_path"]))
     assert json.loads((directory / "summary.json").read_text())["training_seed"] == 42
-    args = runner.configuration(["--smoke-test"])
+    args = runner.configuration(["--smoke-test", "--action-mode", action_mode])
     params = training.DomainParameters(args.nominal_sigma, args.nominal_arrival_rate)
     env = training.make_fixed_env(args, params, seed=42)
     normalized = VecNormalize.load(directory / "nominal_vecnormalize.pkl", StableBaselinesAMMEnvironment(env))
     normalized.training = False
     wrapped = training.make_action_env(normalized, args)
     model = PPO.load(directory / "nominal_ppo.zip", env=wrapped)
+    expected_space = spaces.Discrete(121) if action_mode == "compact" else spaces.MultiDiscrete([21, 10, 2])
+    assert model.action_space == expected_space
     actions, _ = model.predict(wrapped.reset(), deterministic=True)
+    assert actions.shape == ((2,) if action_mode == "compact" else (2, 3))
     _, rewards, _, _ = wrapped.step(actions)
     assert np.all(np.isfinite(rewards))
     wrapped.close()
@@ -125,8 +136,9 @@ def tiny_run(output, *options):
     ])
 
 
-def test_resume_restores_optimizer_normalization_and_only_trains_remaining_budget(tmp_path, monkeypatch):
-    assert tiny_run(tmp_path / "first") == 0
+@pytest.mark.parametrize("action_mode", ["compact", "structured"])
+def test_resume_restores_optimizer_normalization_and_only_trains_remaining_budget(tmp_path, monkeypatch, action_mode):
+    assert tiny_run(tmp_path / "first", "--action-mode", action_mode) == 0
     first, = (tmp_path / "first").iterdir()
     checkpoint, state = runner.checkpoints.read_checkpoint(first)
     original = PPO.load(checkpoint / "nominal_ppo.zip", device="cpu")
@@ -137,6 +149,8 @@ def test_resume_restores_optimizer_normalization_and_only_trains_remaining_budge
         config["validation_seed"],
     }
     assert original.num_timesteps == 8 and original._n_updates == 20
+    assert original.action_space == (spaces.Discrete(121) if action_mode == "compact"
+                                     else spaces.MultiDiscrete([21, 10, 2]))
     with (checkpoint / "nominal_vecnormalize.pkl").open("rb") as stream:
         saved_count = pickle.load(stream).obs_rms.count
     calls = []
@@ -166,6 +180,8 @@ def test_resume_restores_optimizer_normalization_and_only_trains_remaining_budge
     ]) == 0
     second, = (tmp_path / "second").iterdir()
     resumed = PPO.load(second / "nominal_ppo.zip", device="cpu")
+    assert resumed.action_space == original.action_space
+    assert json.loads((second / "config.json").read_text())["action_mode"] == action_mode
     assert calls == [8]
     assert resumed.num_timesteps == 16 and resumed._n_updates == 40
     assert runner.checkpoints.read_checkpoint(second)[1]["num_simulator_timesteps"] == 160
@@ -202,11 +218,14 @@ def test_interrupted_checkpoint_keeps_previous_completed_update_and_can_resume(t
     assert PPO.load(recovered / "nominal_ppo.zip")._n_updates == 60
 
 
-def test_resume_rejects_changed_experiment_and_lower_target_and_skips_finished_training(tmp_path, monkeypatch):
-    tiny_run(tmp_path / "first", "--convergence-eval-every-rollouts", "0")
+@pytest.mark.parametrize("action_mode", ["compact", "structured"])
+def test_resume_rejects_changed_experiment_and_lower_target_and_skips_finished_training(tmp_path, monkeypatch, action_mode):
+    tiny_run(tmp_path / "first", "--convergence-eval-every-rollouts", "0", "--action-mode", action_mode)
     first, = (tmp_path / "first").iterdir()
+    other_mode = "structured" if action_mode == "compact" else "compact"
     for override in (["--nominal-sigma", "0.04"], ["--decision-stride", "5"],
                      ["--seed", "43"], ["--tau", "60"],
+                     ["--action-mode", other_mode],
                      ["--total-timesteps", "40"]):
         with pytest.raises(ValueError, match="differs|below"):
             runner.main(["--resume-from", str(first), "--output-dir", str(tmp_path / "invalid"), *override])
@@ -258,3 +277,19 @@ def test_resume_rejects_incomplete_snapshot_or_changed_observation_interface(tmp
     (broken / "state.json").write_text(json.dumps(state))
     with pytest.raises(ValueError, match="interface differs"):
         runner.configuration(["--resume-from", str(broken)])
+
+
+def test_structured_checkpoint_records_and_validates_ordered_action_heads(tmp_path):
+    tiny_run(tmp_path / "first", "--action-mode", "structured", "--convergence-eval-every-rollouts", "0")
+    first, = (tmp_path / "first").iterdir()
+    checkpoint, state = runner.checkpoints.read_checkpoint(first)
+    interface = state["interface"]
+    assert interface["action_heads"] == ["center", "half_width", "hold"]
+    assert interface["nvec"] == [21, 10, 2]
+    assert interface["center_offsets"] == list(range(-50, 51, 5))
+    assert interface["half_widths"] == list(range(5, 51, 5))
+    assert interface["hold_flags"] == [-1.0, 1.0]
+    interface["center_offsets"].reverse()
+    (checkpoint / "state.json").write_text(json.dumps(state))
+    with pytest.raises(ValueError, match="interface differs"):
+        runner.configuration(["--resume-from", str(first)])

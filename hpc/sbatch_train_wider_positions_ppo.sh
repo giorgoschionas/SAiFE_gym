@@ -50,7 +50,7 @@ export MPLCONFIGDIR
 mkdir -p "$MPLCONFIGDIR"
 
 OUTPUT_DIR=${OUTPUT_DIR:-experiments/results/wider_positions_ppo/bg30000_sigma003/${SLURM_JOB_ID:-local}}
-echo "Compact PPO: one fixed-market policy; reward=net_pnl; CPUs=$OMP_NUM_THREADS"
+echo "Fixed-market PPO: one policy; reward=net_pnl; CPUs=$OMP_NUM_THREADS"
 echo "Source market: experiments/wider-positions-drivers/volatility/environment.json"
 echo "Output: $OUTPUT_DIR"
 

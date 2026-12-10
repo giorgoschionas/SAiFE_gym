@@ -19,7 +19,10 @@ from stable_baselines3.common.utils import set_random_seed
 from stable_baselines3.common.vec_env import VecNormalize
 
 from SAiFE_gym.gym.StableBaselinesAMMEnvironment import DEFAULT_OBS_KEYS
-from SAiFE_gym.wrappers import build_compact_action_table
+from SAiFE_gym.wrappers import (
+    _half_width_grid, _offset_grid, _validate_action_table_args,
+    build_compact_action_table,
+)
 from experiments.domain_randomization_rl import train_domain_randomization_lp_agent as training
 
 
@@ -31,10 +34,27 @@ RESUME_OVERRIDES = {
 
 
 def interface(args):
-    return {
-        "observation_keys": DEFAULT_OBS_KEYS,
-        "action_table": build_compact_action_table(args.tau, args.tick_stride).tolist(),
-    }
+    # Keep the compact schema unchanged so existing HPC snapshots still resume.
+    if args.action_mode == "compact":
+        return {
+            "observation_keys": DEFAULT_OBS_KEYS,
+            "action_table": build_compact_action_table(args.tau, args.tick_stride).tolist(),
+        }
+    if args.action_mode == "structured":
+        # Use the same ordered grids as StructuredMultiDiscreteVecEnv. Equal
+        # head sizes alone cannot detect a change in an index's meaning.
+        tau, stride = _validate_action_table_args(args.tau, args.tick_stride)
+        centers = _offset_grid(tau, stride).tolist()
+        widths = _half_width_grid(tau, stride).tolist()
+        return {
+            "observation_keys": DEFAULT_OBS_KEYS,
+            "action_heads": ["center", "half_width", "hold"],
+            "nvec": [len(centers), len(widths), 2],
+            "center_offsets": centers,
+            "half_widths": widths,
+            "hold_flags": [-1.0, 1.0],
+        }
+    raise ValueError(f"Unknown checkpoint action_mode: {args.action_mode!r}")
 
 
 def read_checkpoint(path):

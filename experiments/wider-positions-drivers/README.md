@@ -64,6 +64,21 @@ is selected on validation paths separate from the final evaluation paths.
 The periodic comparison retains half-width 50 and a 100-step rebalance interval.
 [Job settings, smoke check, and saved outputs](../../hpc/README.md#compact-ppo-in-the-wider-positions-market)
 
+### Train MultiDiscrete PPO for comparison
+
+```bash
+mkdir -p logs
+sbatch hpc/sbatch_train_wider_positions_multidiscrete_ppo.sh
+```
+
+This trains a fresh `MultiDiscrete([21, 10, 2])` policy: center, half-width, and
+HOLD/rebalance. It preserves the compact experiment's market, net-PnL reward,
+100-million-transition simulator budget, 100 trajectories, seeds, and 10-step
+decision cadence. Checkpointing, resume, and final/best-policy evaluations are
+retained, with results under
+`experiments/results/wider_positions_ppo_multidiscrete/bg30000_sigma003/`.
+[Action grids, job settings and resume](../../hpc/README.md#compare-against-multidiscrete-ppo)
+
 ### Use a trained PPO through `get_action`
 
 `PPOAgent` loads a saved compact policy and its matching observation normalization.

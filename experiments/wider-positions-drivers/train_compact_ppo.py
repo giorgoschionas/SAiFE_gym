@@ -25,6 +25,8 @@ DEFAULT_OUTPUT = "experiments/results/wider_positions_ppo/bg30000_sigma003"
 def configuration(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
     parser.add_argument("--output-dir")
+    parser.add_argument("--action-mode", choices=("compact", "structured"),
+                        help="compact: Discrete ranges (default); structured: MultiDiscrete center/width/hold.")
     parser.add_argument("--total-timesteps", type=int,
                         help="Total simulator-transition target, including previously completed training.")
     parser.add_argument("--decision-stride", type=int)
@@ -56,7 +58,6 @@ def configuration(argv=None):
         training.apply_smoke_overrides(args)
     if not hasattr(args, "validation_seed"):
         args.validation_seed = args.evaluation_seed + 1_000_000
-    args.action_mode = "compact"
     # RunningInventoryPenalty(phi=0) is exactly the change in marked-to-market
     # wealth, including fees and gas: the net-PnL objective of the market sweeps.
     args.inventory_phi = 0.0
@@ -77,7 +78,7 @@ def configuration(argv=None):
     if args.checkpoint_every_rollouts < 1:
         raise ValueError("checkpoint_every_rollouts must be positive")
     if not args.normalise_obs:
-        raise ValueError("The compact PPO checkpoint runner requires observation normalization")
+        raise ValueError("The fixed-market PPO checkpoint runner requires observation normalization")
     if args.total_timesteps % (args.n_steps * args.num_trajectories):
         raise ValueError("total_timesteps must be a multiple of n_steps * num_trajectories "
                          "so the target ends at a completed PPO update")
@@ -107,7 +108,7 @@ def main(argv=None):
             "completed_simulator_timesteps": resume[1]["num_simulator_timesteps"],
             "target_simulator_timesteps": args.total_timesteps,
         })
-    print(f"Training compact PPO at sigma={args.nominal_sigma}, "
+    print(f"Training {args.action_mode} PPO at sigma={args.nominal_sigma}, "
           f"background_liquidity={args.background_liquidity}, reward=net_pnl", flush=True)
     print(f"Simulator steps/episode={args.n_steps}; decision stride={args.decision_stride}; "
           f"PPO decisions/episode={args.ppo_n_steps}; "
@@ -141,7 +142,7 @@ def main(argv=None):
         ))
     finally:
         model.get_env().close()
-    print(f"Saved compact PPO model, normalization and evaluations to: {run_dir}")
+    print(f"Saved {args.action_mode} PPO model, normalization and evaluations to: {run_dir}")
     return 0
 
 

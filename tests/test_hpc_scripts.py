@@ -19,6 +19,7 @@ JOBS = (
 )
 DEFAULT_RESULTS = "experiments/results/domain_randomized_ppo"
 COMPACT_PPO_JOB = "sbatch_train_wider_positions_ppo.sh"
+MULTIDISCRETE_PPO_JOB = "sbatch_train_wider_positions_multidiscrete_ppo.sh"
 
 
 @pytest.fixture
@@ -283,7 +284,8 @@ def test_periodic_job_uses_allocated_processes_and_shared_output(cluster, script
 
 
 @pytest.mark.parametrize("location", ["submission", "explicit", "working_directory"])
-def test_compact_ppo_job_matches_requested_market_and_cadence(cluster, location):
+@pytest.mark.parametrize("script", [COMPACT_PPO_JOB, MULTIDISCRETE_PPO_JOB])
+def test_wider_ppo_job_matches_requested_market_and_cadence(cluster, location, script):
     project, scratch, make_venv, _, run = cluster
     overrides = {"SLURM_CPUS_PER_TASK": "8", "SLURM_NTASKS": "1"}
     if location == "explicit":
@@ -293,7 +295,7 @@ def test_compact_ppo_job_matches_requested_market_and_cadence(cluster, location)
                          SLURM_SUBMIT_DIR=project.parent)
     elif location == "working_directory":
         overrides.update(SLURM_SUBMIT_DIR=None, SAIFE_VENV_DIR="venv")
-    result, calls = run(COMPACT_PPO_JOB, overrides, cwd=project, staged=True)
+    result, calls = run(script, overrides, cwd=project, staged=True)
     assert result.returncode == 0, result.stderr
     assert len(calls) == 1
     call = calls[0]
@@ -305,19 +307,23 @@ def test_compact_ppo_job_matches_requested_market_and_cadence(cluster, location)
         "--total-timesteps": "100000000", "--num-trajectories": "100",
         "--seed": "42", "--evaluation-seed": "100042", "--n-eval-episodes": "10",
         "--checkpoint-every-rollouts": "5",
-        "--output-dir": "experiments/results/wider_positions_ppo/bg30000_sigma003/1234",
     }.items():
         assert option(call, flag) == expected
+    root = "wider_positions_ppo_multidiscrete" if script == MULTIDISCRETE_PPO_JOB else "wider_positions_ppo"
+    assert option(call, "--output-dir") == f"experiments/results/{root}/bg30000_sigma003/1234"
+    if script == MULTIDISCRETE_PPO_JOB:
+        assert option(call, "--action-mode") == "structured"
     assert call["env"]["OMP_NUM_THREADS"] == call["env"]["MKL_NUM_THREADS"] == "8"
     assert call["env"]["OPENBLAS_NUM_THREADS"] == call["env"]["NUMEXPR_NUM_THREADS"] == "8"
     assert call["env"]["CUDA_VISIBLE_DEVICES"] == ""
     assert Path(call["env"]["MPLCONFIGDIR"]).parent == scratch
 
 
-def test_compact_ppo_job_preserves_overrides_and_passes_smoke_flag(cluster):
+@pytest.mark.parametrize("script", [COMPACT_PPO_JOB, MULTIDISCRETE_PPO_JOB])
+def test_wider_ppo_job_preserves_overrides_and_passes_smoke_flag(cluster, script):
     project, _, _, _, run = cluster
     cache = project / "cache with spaces"
-    result, calls = run(COMPACT_PPO_JOB, {
+    result, calls = run(script, {
         "OUTPUT_DIR": "results with spaces", "MPLCONFIGDIR": cache,
         "DECISION_STRIDE": "100", "TOTAL_TIMESTEPS": "20000", "SEED": "43",
         "BACKGROUND_LIQUIDITY": "45000", "NOMINAL_SIGMA": "0.04",
@@ -325,7 +331,7 @@ def test_compact_ppo_job_preserves_overrides_and_passes_smoke_flag(cluster):
     assert result.returncode == 0, result.stderr
     assert len(calls) == 1
     call = calls[0]
-    assert call["args"][-1] == "--smoke-test"
+    assert "--smoke-test" in call["args"]
     for flag, expected in {
         "--output-dir": "results with spaces", "--decision-stride": "100",
         "--total-timesteps": "20000", "--seed": "43",
@@ -336,7 +342,8 @@ def test_compact_ppo_job_preserves_overrides_and_passes_smoke_flag(cluster):
 
 
 @pytest.mark.parametrize("mode", ["environment", "cli", "cli_equals"])
-def test_compact_ppo_resume_inherits_checkpoint_settings(cluster, mode):
+@pytest.mark.parametrize("script", [COMPACT_PPO_JOB, MULTIDISCRETE_PPO_JOB])
+def test_wider_ppo_resume_inherits_checkpoint_settings(cluster, mode, script):
     _, _, _, _, run = cluster
     source = "prior run with spaces/run_123"
     overrides = {"TOTAL_TIMESTEPS": "200000000"}
@@ -347,7 +354,7 @@ def test_compact_ppo_resume_inherits_checkpoint_settings(cluster, mode):
         arguments = ["--resume-from", source]
     else:
         arguments = [f"--resume-from={source}"]
-    result, calls = run(COMPACT_PPO_JOB, overrides, script_args=arguments)
+    result, calls = run(script, overrides, script_args=arguments)
     assert result.returncode == 0, result.stderr
     call, = calls
     assert option(call, "--total-timesteps") == "200000000"
@@ -358,3 +365,16 @@ def test_compact_ppo_resume_inherits_checkpoint_settings(cluster, mode):
         assert f"--resume-from={source}" in call["args"]
     else:
         assert option(call, "--resume-from") == source
+    if script == MULTIDISCRETE_PPO_JOB:
+        assert call["args"][-2:] == ["--action-mode", "structured"]
+
+
+def test_multidiscrete_job_preserves_login_shell_module_function(cluster):
+    project, _, _, _, run = cluster
+    profile = project / "shell_profile"
+    profile.write_text('unset BASH_ENV\nmodule() { echo "$*" >> "$MODULE_CALLS"; }\n')
+    result, calls = run(MULTIDISCRETE_PPO_JOB, {
+        "BASH_ENV": profile, "SAIFE_PYTHON_MODULE": "python/example",
+    }, staged=True)
+    assert result.returncode == 0, result.stderr
+    assert calls[0]["modules"] == ["purge", "load python/example"]
