@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from SAiFE_gym._numeric import padded_sum
 from SAiFE_gym.gym.AMMEnvironment import AMMEnvironment
 from SAiFE_gym.gym.ModelDynamics import UniswapV3ModelDynamics, _PositionFeeInputs
 from SAiFE_gym.gym.index_names import (
@@ -25,6 +26,77 @@ def dense_claimable(md):
     return tuple(np.maximum((state[key] * shares).sum(axis=1) - state[snapshot], 0.0)
                  for key, snapshot in ((FEES0_KEY, LP_FEE_SNAPSHOT0_KEY),
                                        (FEES1_KEY, LP_FEE_SNAPSHOT1_KEY)))
+
+
+@pytest.mark.parametrize("size", [7, 128, 129, 7000, 8193, 17003])
+def test_compact_fee_sums_match_numpy_at_reduction_boundaries(size):
+    """The same position can straddle several of NumPy's summation blocks."""
+    rng = np.random.default_rng(412)
+    rows = np.zeros((12, size))
+    starts = rng.integers(0, size, len(rows))
+    starts[:3] = [0, size // 2, max(size - 7, 0)]
+    stops = rng.integers(starts, size + 1)
+    stops[:3] = size
+    stops[-1] = starts[-1]
+    lanes = np.empty(8)
+    actual = []
+    for row, start, stop in zip(rows, starts, stops):
+        row[start:stop] = rng.lognormal(0.0, 5.0, stop - start)
+        actual.append(padded_sum(row[start:stop], start, size, lanes))
+    np.testing.assert_array_equal(actual, rows.sum(axis=1))
+
+
+def test_fee_cache_grows_for_external_positions_and_tracks_snapshot_edits():
+    env = AMMEnvironment(num_trajectories=3)
+    state, _ = env.reset(seed=12)
+    md = env.model_dynamics
+    md.update_state(np.zeros((3, 2), dtype=bool), np.tile([-1, 1, -1], (3, 1)))
+    state[LP_TICK_LOWER_KEY][:] = md.tick_lower_global + np.array([0, 10, 2001])
+    state[LP_TICK_UPPER_KEY][:] = md.tick_lower_global + np.array([2, 1010, 2005])
+    state[FEES0_KEY][:] = np.random.default_rng(18).lognormal(size=state[FEES0_KEY].shape)
+    for snapshot in (0.0, 1.25):
+        state[LP_FEE_SNAPSHOT0_KEY][:] = snapshot
+        md._accrue_lp_fees()
+        expected = dense_claimable(md)
+        np.testing.assert_array_equal(state[LP_UNCLAIMED_FEES0_KEY], expected[0])
+        np.testing.assert_array_equal(state[LP_UNCLAIMED_FEES1_KEY], expected[1])
+
+
+@pytest.mark.parametrize("fees", [(1.0, 2.0), (np.array([1.0]), np.array([2.0]))])
+def test_portfolio_value_broadcasts_supplied_fees_across_positions(fees):
+    env = AMMEnvironment(num_trajectories=2)
+    env.reset(seed=11)
+    env.step(np.tile([-1, 1, -1], (2, 1)))
+    value = env.model_dynamics.compute_portfolio_value
+    expected = value(unclaimed_fees=(np.ones(2), np.full(2, 2.0)))
+    np.testing.assert_array_equal(value(unclaimed_fees=fees), expected)
+
+
+@pytest.mark.parametrize("n", [1, 8])
+def test_native_rebalance_matches_dense_collection_on_every_step(n):
+    class DenseDynamics(UniswapV3ModelDynamics):
+        """Exercise the full-grid collection hook used by custom dynamics."""
+
+    def make_env(dynamics):
+        base = AMMEnvironment(num_trajectories=n).model_dynamics
+        md = dynamics(base.midprice_model, base.arrival_model, num_trajectories=n,
+                      tau=30, num_ticks=257, swap_fee_rate=0.002, gas_cost=0.5)
+        env = AMMEnvironment(model_dynamics=md, num_trajectories=n)
+        env.reset(seed=123)
+        return env
+
+    native = make_env(UniswapV3ModelDynamics)
+    dense = make_env(DenseDynamics)
+    rng = np.random.default_rng(16)
+    for _ in range(40):
+        action = rng.uniform([-40, -40, -1], [40, 40, 1], (n, 3))
+        before = action.copy()
+        actual, reward, *_ = native.step(action)
+        np.testing.assert_array_equal(action, before)
+        expected, expected_reward, *_ = dense.step(action)
+        np.testing.assert_array_equal(reward, expected_reward)
+        for key in expected:
+            np.testing.assert_array_equal(actual[key], expected[key], err_msg=key)
 
 
 @pytest.mark.parametrize("order,dtype", [("C", np.float64), ("F", np.float64), ("C", np.float32)])

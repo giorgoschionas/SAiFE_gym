@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 import numpy as np
+from numba import njit
 
+from SAiFE_gym._numeric import padded_sum
 from SAiFE_gym.gym.index_names import (
     ASSET_PRICE_KEY,
     FEES0_KEY,
@@ -349,56 +351,129 @@ class OneTickUniswapV3PriceImpact(PriceImpactModel):
         num_ticks: int,
         fee_multiplier: float = 0.0,
     ) -> Optional[SwapResult]:
-        if not np.any(active):
+        current = state[POOL_CURRENT_TICK_KEY]
+        pool = state[POOL_LIQUIDITY_ARRAY_KEY]
+        if pool.ndim == 1 or (pool.shape[0] == 1 and len(current) > 1):
+            pool = np.broadcast_to(pool, (len(current), num_ticks))
+        result = _one_tick_swaps(pool, sqrt_grid, np.asarray(active), current,
+                                 direction, tick_lower_global, num_ticks)
+        if result is None:
             return None
-        if direction not in (-1, 1):
-            raise ValueError("direction must be -1 for sell or 1 for buy")
-
-        current_tick = state[POOL_CURRENT_TICK_KEY].astype(np.int64)
-        idx_all = current_tick - tick_lower_global
-        traj = np.flatnonzero(active)
-        idx = idx_all[traj]
-
-        if direction == -1:
-            label = "sell"
-            valid_min, valid_max = 1, num_ticks
-            valid_tick_min = tick_lower_global + 1
-            valid_tick_max = tick_lower_global + num_ticks
-            fee_key = FEES0_KEY
-            fee_idx = idx - 1
-        else:
-            label = "buy"
-            valid_min, valid_max = 0, num_ticks - 1
-            valid_tick_min = tick_lower_global
-            valid_tick_max = tick_lower_global + num_ticks - 1
-            fee_key = FEES1_KEY
-            fee_idx = idx
-
-        assert idx.min() >= valid_min and idx.max() <= valid_max, (
-            f"_process_swap({label}): tick out of array window. "
-            f"current_tick range [{current_tick[traj].min()}, {current_tick[traj].max()}], "
-            f"valid [{valid_tick_min}, {valid_tick_max}]. "
-            f"Increase num_ticks."
-        )
-
-        liquidity = state[POOL_LIQUIDITY_ARRAY_KEY][traj, fee_idx]
-        if direction == -1:
-            amount = liquidity * (1.0 / sqrt_grid[idx - 1] - 1.0 / sqrt_grid[idx])
-        else:
-            amount = liquidity * (sqrt_grid[idx + 1] - sqrt_grid[idx])
-
-        new_tick = current_tick.copy()
-        new_tick[traj] += direction
+        new_tick, roots, paths, fee_ticks, amounts = result
         state[POOL_CURRENT_TICK_KEY] = new_tick
-        state[POOL_SQRT_PRICE_KEY] = sqrt_grid[new_tick - tick_lower_global]
+        state[POOL_SQRT_PRICE_KEY] = roots
+        fee_key = FEES0_KEY if direction == -1 else FEES1_KEY
+        return SwapResult(paths, fee_key, fee_ticks, amounts, direction)
 
-        return SwapResult(
-            trajectories=traj,
-            fee_key=fee_key,
-            fee_indices=fee_idx,
-            amounts=amount,
-            direction=direction,
-        )
+
+@njit(cache=True, inline="always")
+def _capacity(liquidity, grid, tick, direction):
+    if direction == 1:
+        return liquidity * (grid[tick + 1] - grid[tick])
+    return liquidity * (1.0 / grid[tick] - 1.0 / grid[tick + 1])
+
+
+@njit(cache=True, boundscheck=True)
+def _one_tick_swaps(pool, grid, active, current, direction, anchor, num_ticks):
+    """Build the next price arrays and the compact fee entries in one pass."""
+    count = np.count_nonzero(active)
+    if count == 0:
+        return None
+    if direction not in (-1, 1):
+        raise ValueError("direction must be -1 for sell or 1 for buy")
+    if len(active) != len(current):
+        raise ValueError("expected one swap indicator per trajectory")
+    new_tick = np.empty(len(current), dtype=np.int64)
+    roots = np.empty(len(current), dtype=grid.dtype)
+    paths = np.empty(count, dtype=np.int64)
+    ticks = np.empty(count, dtype=np.int64)
+    amounts = np.empty(count)
+    i = 0
+    for path, value in enumerate(current):
+        boundary = int(value) - anchor
+        if active[path]:
+            tick = boundary - int(direction == -1)
+            assert 0 <= tick < num_ticks, "tick out of array window. Increase num_ticks."
+            paths[i] = path
+            ticks[i] = tick
+            amounts[i] = _capacity(pool[path, tick], grid, tick, direction)
+            i += 1
+            boundary += direction
+        new_tick[path] = anchor + boundary
+        roots[path] = grid[boundary]
+    return new_tick, roots, paths, ticks, amounts
+
+
+@njit(cache=True)
+def _tick_move(pool, grid, first, direction, available, budget, draw, window, min_depth):
+    """Keep the original summation order within each depth window."""
+    crossed = 0
+    while crossed < available and budget > 0.0:
+        spent = 0.0
+        for _ in range(min(window, available - crossed)):
+            tick = first + direction * crossed
+            depth = max(_capacity(pool[tick], grid, tick, direction), min_depth)
+            if spent + depth > budget:
+                return crossed + int(draw < (budget - spent) / depth)
+            spent += depth
+            crossed += 1
+        budget -= spent
+    return crossed
+
+
+@njit(cache=True, boundscheck=True)
+def _depth_swaps(pool, grid, paths, current, anchor, direction, sampled, midprice,
+                 gross_multiplier, draws, window, min_depth):
+    """Price the active batch, then allocate exactly the realized fee entries."""
+    updated = current.copy()
+    budgets = np.empty(len(paths))
+    counts = np.zeros(len(paths), dtype=np.int64)
+    moved = False
+    for i, path in enumerate(paths):
+        gross = sampled[i]
+        if midprice is not None:
+            gross /= midprice[path]
+        budgets[i] = gross / gross_multiplier
+        first = current[path] - anchor - int(direction == -1)
+        if gross <= 0 or not 0 <= first < pool.shape[1]:
+            continue
+        available = pool.shape[1] - first if direction == 1 else first + 1
+        steps = _tick_move(pool[path], grid, first, direction, available,
+                           budgets[i], draws[i], window, min_depth)
+        updated[path] += direction * steps
+        moved |= steps > 0
+        counts[i] = max(steps, 1)
+
+    total = counts.sum()
+    fee_paths = np.empty(total, dtype=np.int64)
+    ticks = np.empty(total, dtype=np.int64)
+    amounts = np.empty(total)
+    lanes = np.empty(8)
+    width = counts.max()
+    offset = 0
+    for i, path in enumerate(paths):
+        count = counts[i]
+        if count == 0:
+            continue
+        first = current[path] - anchor - int(direction == -1)
+        for j in range(count):
+            tick = first + direction * j
+            fee_paths[offset + j] = path
+            ticks[offset + j] = tick
+            amounts[offset + j] = _capacity(pool[path, tick], grid, tick, direction)
+
+        # An arrival crossing no ticks pays the first executable interval.
+        if count == 1:
+            amounts[offset] = budgets[i]
+        else:
+            capacities = amounts[offset:offset + count]
+            depth = padded_sum(capacities, 0, width, lanes)
+            for j in range(count):
+                weight = capacities[j] / depth if depth > 0 else 1.0 / count
+                capacities[j] = budgets[i] * weight
+        offset += count
+    roots = grid[updated - anchor] if moved else None
+    return updated, roots, fee_paths, ticks, amounts
 
 
 class LiquidityDepthUniswapV3PriceImpact(PriceImpactModel):
@@ -456,228 +531,46 @@ class LiquidityDepthUniswapV3PriceImpact(PriceImpactModel):
         num_ticks: int,
         fee_multiplier: float = 0.0,
     ) -> Optional[SwapResult]:
-        if not np.any(active):
+        traj = np.asarray(active).nonzero()[0]
+        if not len(traj):
             return None
         if direction not in (-1, 1):
             raise ValueError("direction must be -1 for sell or 1 for buy")
 
-        current_tick = state[POOL_CURRENT_TICK_KEY].astype(np.int64)
-        idx_all = current_tick - tick_lower_global
-        traj = np.flatnonzero(active)
-        idx = idx_all[traj]
-        liquidity_array = state[POOL_LIQUIDITY_ARRAY_KEY]
         gross_multiplier = 1.0 + float(fee_multiplier)
         assert gross_multiplier > 0.0, "fee_multiplier must be greater than -1"
-
-        if direction == -1:
-            fee_key = FEES0_KEY
-            first_executable = (idx > 0) & (idx <= num_ticks)
-            max_tick_move = np.maximum(idx, 0)
-        else:
-            fee_key = FEES1_KEY
-            first_executable = (idx >= 0) & (idx < num_ticks)
-            max_tick_move = np.maximum(num_ticks - idx, 0)
-
-        sampled_trade_size = np.asarray(
-            self.trade_size_sampler(self.rng, len(traj)),
-            dtype=np.float64,
-        ).reshape(-1)
-        assert sampled_trade_size.shape == (len(traj),), (
+        sampled = np.asarray(self.trade_size_sampler(self.rng, len(traj)), dtype=np.float64).reshape(-1)
+        assert sampled.shape == (len(traj),), (
             "trade_size_sampler must return one non-negative trade size per "
-            f"active trajectory, got shape {sampled_trade_size.shape}"
+            f"active trajectory, got shape {sampled.shape}"
         )
-        assert np.all(sampled_trade_size >= 0.0), (
-            "trade_size_sampler must return non-negative trade sizes"
+        midprice = None
+        if self.trade_size_unit == "token1_notional" and direction == -1:
+            midprice = state[ASSET_PRICE_KEY]
+        _validate_trade_sizes(sampled, midprice, traj)
+        current = state[POOL_CURRENT_TICK_KEY].astype(np.int64, copy=False)
+        pool = state[POOL_LIQUIDITY_ARRAY_KEY]
+        if pool.shape[1] != num_ticks or len(sqrt_grid) != num_ticks + 1:
+            raise ValueError("pool and sqrt_grid must match num_ticks")
+
+        updated, roots, paths, ticks, amounts = _depth_swaps(
+            pool, sqrt_grid, traj, current, tick_lower_global, direction, sampled, midprice,
+            gross_multiplier, self.rng.random(len(traj)), self.depth_window, self.min_depth,
         )
+        if roots is not None:
+            state[POOL_CURRENT_TICK_KEY] = updated
+            state[POOL_SQRT_PRICE_KEY] = roots
 
-        gross_trade_size = self._to_input_token_amount(
-            sampled_trade_size,
-            state,
-            traj,
-            direction,
-        )
-        curve_trade_size = gross_trade_size / gross_multiplier
-
-        whole_ticks, fractional_ticks = self._cumulative_tick_depth(
-            liquidity_array,
-            traj,
-            idx,
-            curve_trade_size,
-            max_tick_move,
-            sqrt_grid,
-            direction,
-        )
-        rounded_ticks = whole_ticks + (
-            self.rng.uniform(size=len(traj)) < fractional_ticks
-        ).astype(np.int64)
-        tick_move = np.minimum(rounded_ticks, max_tick_move).astype(np.int64)
-
-        moving = tick_move > 0
-        if np.any(moving):
-            new_tick = current_tick.copy()
-            new_tick[traj[moving]] += direction * tick_move[moving]
-            state[POOL_CURRENT_TICK_KEY] = new_tick
-            state[POOL_SQRT_PRICE_KEY] = sqrt_grid[new_tick - tick_lower_global]
-
-        executable = first_executable & (gross_trade_size > 0.0)
-        if not np.any(executable):
+        if not len(paths):
             return None
+        fee_key = FEES0_KEY if direction == -1 else FEES1_KEY
+        return SwapResult(paths, fee_key, ticks, amounts, direction)
 
-        exec_traj = traj[executable]
-        exec_idx = idx[executable]
-        exec_tick_move = tick_move[executable]
-        exec_curve_trade_size = curve_trade_size[executable]
-        entry_counts = np.maximum(exec_tick_move, 1)
-        max_entries = int(entry_counts.max())
-        fee_offsets = np.arange(max_entries, dtype=np.int64)
-        fee_mask = fee_offsets[None, :] < entry_counts[:, None]
 
-        if direction == -1:
-            fee_indices_matrix = exec_idx[:, None] - 1 - fee_offsets[None, :]
-        else:
-            fee_indices_matrix = exec_idx[:, None] + fee_offsets[None, :]
-
-        amounts_matrix = np.zeros_like(fee_indices_matrix, dtype=np.float64)
-        zero_move = exec_tick_move == 0
-        amounts_matrix[zero_move, 0] = exec_curve_trade_size[zero_move]
-
-        moving_rows = exec_tick_move > 0
-        if np.any(moving_rows):
-            moving_fee_indices = fee_indices_matrix[moving_rows]
-            moving_fee_indices_safe = np.clip(moving_fee_indices, 0, num_ticks - 1)
-            moving_mask = fee_mask[moving_rows]
-            moving_traj = exec_traj[moving_rows]
-            moving_liquidity = (
-                liquidity_array[moving_traj[:, None], moving_fee_indices_safe]
-                * moving_mask
-            )
-            moving_capacities = self._interval_capacity(
-                moving_liquidity,
-                moving_fee_indices_safe,
-                sqrt_grid,
-                direction,
-            ) * moving_mask
-            capacity_sums = moving_capacities.sum(axis=1)
-            equal_weights = np.divide(
-                moving_mask,
-                exec_tick_move[moving_rows][:, None],
-                dtype=np.float64,
-            )
-            capacity_weights = np.divide(
-                moving_capacities,
-                capacity_sums[:, None],
-                out=np.zeros_like(moving_capacities, dtype=np.float64),
-                where=capacity_sums[:, None] > 0.0,
-            )
-            weights = np.where(
-                capacity_sums[:, None] > 0.0,
-                capacity_weights,
-                equal_weights,
-            )
-            amounts_matrix[moving_rows] = (
-                exec_curve_trade_size[moving_rows, None] * weights
-            )
-
-        return SwapResult(
-            trajectories=np.broadcast_to(
-                exec_traj[:, None],
-                fee_indices_matrix.shape,
-            )[fee_mask],
-            fee_key=fee_key,
-            fee_indices=fee_indices_matrix[fee_mask],
-            amounts=amounts_matrix[fee_mask],
-            direction=direction,
-        )
-
-    def _cumulative_tick_depth(
-        self,
-        liquidity_array: np.ndarray,
-        trajectories: np.ndarray,
-        indices: np.ndarray,
-        curve_input: np.ndarray,
-        max_tick_move: np.ndarray,
-        sqrt_grid: np.ndarray,
-        direction: int,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Find affordable whole ticks and the next tick's rounding probability.
-
-        Work in windows across all unfinished trajectories, rather than scanning
-        to the pool boundary or looping over individual ticks or trajectories.
-        """
-        whole_ticks = np.zeros(len(trajectories), dtype=np.int64)
-        fractions = np.zeros(len(trajectories), dtype=np.float64)
-        remaining = curve_input.copy()
-        pending = (remaining > 0.0) & (max_tick_move > 0)
-        offsets = np.arange(min(self.depth_window, int(max_tick_move.max())))
-        num_ticks = liquidity_array.shape[1]
-
-        while np.any(pending):
-            rows = np.flatnonzero(pending)
-            available = max_tick_move[rows] - whole_ticks[rows]
-            valid = offsets[None, :] < available[:, None]
-            boundary = indices[rows] + direction * whole_ticks[rows]
-            if direction == 1:
-                interval_indices = boundary[:, None] + offsets[None, :]
-            else:
-                interval_indices = boundary[:, None] - 1 - offsets[None, :]
-            safe_indices = np.clip(interval_indices, 0, num_ticks - 1)
-            liquidity = liquidity_array[trajectories[rows, None], safe_indices]
-            capacities = self._interval_capacity(
-                liquidity, safe_indices, sqrt_grid, direction
-            )
-            capacities = np.where(valid, np.maximum(capacities, self.min_depth), np.inf)
-            cumulative = np.cumsum(capacities, axis=1)
-            crossed = valid & (cumulative <= remaining[rows, None])
-            counts = crossed.sum(axis=1)
-            row_indices = np.arange(len(rows))
-            spent = np.where(
-                counts > 0, cumulative[row_indices, np.maximum(counts - 1, 0)], 0.0
-            )
-            remaining[rows] = np.maximum(remaining[rows] - spent, 0.0)
-            whole_ticks[rows] += counts
-
-            partial = counts < valid.sum(axis=1)
-            next_capacity = capacities[row_indices, np.minimum(counts, len(offsets) - 1)]
-            fractions[rows] = np.where(
-                partial, np.clip(remaining[rows] / next_capacity, 0.0, 1.0), 0.0
-            )
-            pending[rows] = (
-                ~partial & (remaining[rows] > 0.0) & (whole_ticks[rows] < max_tick_move[rows])
-            )
-
-        return whole_ticks, fractions
-
-    @staticmethod
-    def _interval_capacity(
-        liquidity: np.ndarray,
-        interval_indices: np.ndarray,
-        sqrt_grid: np.ndarray,
-        direction: int,
-    ) -> np.ndarray:
-        if direction == -1:
-            return liquidity * (
-                1.0 / sqrt_grid[interval_indices]
-                - 1.0 / sqrt_grid[interval_indices + 1]
-            )
-        return liquidity * (
-            sqrt_grid[interval_indices + 1]
-            - sqrt_grid[interval_indices]
-        )
-
-    def _to_input_token_amount(
-        self,
-        sampled_trade_size: np.ndarray,
-        state: dict,
-        trajectories: np.ndarray,
-        direction: int,
-    ) -> np.ndarray:
-        """Convert sampled trade sizes to the swap input token's native units."""
-        if self.trade_size_unit == "input_token":
-            return sampled_trade_size
-
-        if direction == 1:
-            return sampled_trade_size
-
-        external_midprice = state[ASSET_PRICE_KEY][trajectories]
-        assert np.all(external_midprice > 0.0), "external midprice must be positive"
-        return sampled_trade_size / external_midprice
+@njit(cache=True, boundscheck=True)
+def _validate_trade_sizes(sampled, midprice, paths):
+    """Reject invalid inputs before consuming the stochastic rounding draws."""
+    for i, path in enumerate(paths):
+        assert sampled[i] >= 0.0, "trade_size_sampler must return non-negative trade sizes"
+        if midprice is not None:
+            assert midprice[path] > 0.0, "external midprice must be positive"

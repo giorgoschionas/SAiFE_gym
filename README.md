@@ -29,6 +29,24 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
+### Benchmarking model dynamics
+
+Numba compiles the batch calculations the first time each input type is used.
+The benchmark runs ten warm-up steps, resets the seeded environment, then
+times the episode. `dynamics_seconds` measures time inside `update_state()`.
+`seconds` covers the full environment, including market updates and rewards.
+
+```bash
+python experiments/benchmark_lp_simulator.py --policy hold-heavy --time-dynamics
+python experiments/benchmark_lp_simulator.py --policy frequent --time-dynamics
+```
+
+Add `--one-tick` to benchmark the default one-tick model. Both commands use
+the trainer's liquidity-depth model otherwise. Use `--root <checkout>` to
+compare another revision with the same benchmark script. Run `--trace`
+separately to compare hashes of every transition, since hashing the state
+arrays adds substantial time.
+
 ## Architecture
 
 ```text
@@ -49,7 +67,10 @@ SAiFE_gym/
 │   │   ├── index_names.py
 │   │   ├── observation_features.py
 │   │   ├── simulation_core.py
-│   │   └── helpers/AMM_utils.py
+│   │   └── helpers/
+│   │       ├── AMM_utils.py
+│   │       ├── lp_fees.py
+│   │       └── positions.py
 │   ├── rewards/RewardFunctions.py
 │   ├── stochastic_processes/
 │   │   ├── StochasticProcessModel.py

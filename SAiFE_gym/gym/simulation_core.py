@@ -90,6 +90,11 @@ def compute_derived_obs(state: dict, model_dynamics: ModelDynamics, *, after_mar
         unclaimed0, unclaimed1 = model_dynamics.compute_unclaimed_fees(state)
     state[LP_UNCLAIMED_FEES0_KEY] = unclaimed0
     state[LP_UNCLAIMED_FEES1_KEY] = unclaimed1
+    if dynamics_type is UniswapV3ModelDynamics:
+        state[PORTFOLIO_VALUE_KEY], state[LP_ALPHA_KEY], state[LP_TOKEN0_AMOUNT_KEY] = (
+            model_dynamics._position_metrics(state, state[POOL_SQRT_PRICE_KEY], (unclaimed0, unclaimed1))
+        )
+        return
     if dynamics_type.compute_portfolio_value is UniswapV3ModelDynamics.compute_portfolio_value:
         value = model_dynamics.compute_portfolio_value(state, unclaimed_fees=(unclaimed0, unclaimed1))
     else:

@@ -1,9 +1,8 @@
-
 import abc
-from typing import NamedTuple
 
 import gymnasium
 import numpy as np
+from numba import njit
 from numpy.random import default_rng
 
 from SAiFE_gym.gym.index_names import (
@@ -15,7 +14,12 @@ from SAiFE_gym.gym.index_names import (
     LP_FEE_SNAPSHOT0_KEY, LP_FEE_SNAPSHOT1_KEY,
     LP_EVER_DEPLOYED_KEY, INITIAL_WEALTH_KEY, GAS_COST_KEY,
 )
-from SAiFE_gym.gym.helpers.AMM_utils import get_position_value_vec
+from SAiFE_gym.gym.helpers.lp_fees import (
+    FeeCache, _PositionFeeInputs, accrue, changed_positions, tracked_ranges,
+)
+from SAiFE_gym.gym.helpers.positions import (
+    lp_metrics, position_sizes, rebalance_batch, token0_fractions, validate_offsets,
+)
 from SAiFE_gym.stochastic_processes.arrival_models import ArrivalModel
 from SAiFE_gym.stochastic_processes.fee_accounting_models import FeeAccountingModel, UniswapV3FeeAccounting
 from SAiFE_gym.stochastic_processes.gas_cost_models import GasCostModel
@@ -25,47 +29,13 @@ from SAiFE_gym.stochastic_processes.price_impact_models import (
     OneTickUniswapV3PriceImpact,
 )
 
-def _tick_fees(num_ticks, rows, columns, lp_liquidity, liquidity, fees0, fees1, *, dense_shares=False):
-    """Compute each position's exact gross totals and its share at the given ticks."""
-    shares = np.divide(lp_liquidity[rows], liquidity,
-                       out=np.zeros_like(liquidity), where=liquidity > 0)
-    weighted = np.zeros((len(lp_liquidity), num_ticks), dtype=np.float64)
-    weighted[rows, columns] = fees0 * shares
-    gross0 = weighted.sum(axis=1)
-    weighted[rows, columns] = fees1 * shares
-    gross1 = weighted.sum(axis=1)
-    if dense_shares:
-        weighted[rows, columns] = shares
-        shares = weighted
-    return gross0, gross1, shares
 
-
-class _PositionFeeInputs(NamedTuple):
-    """Detached LP inputs in tracked tick order, padded with zeros across paths."""
-
-    start: np.ndarray
-    width: np.ndarray
-    lp_liquidity: np.ndarray
-    pool_liquidity: np.ndarray
-    fees0: np.ndarray
-    fees1: np.ndarray
-
-    def gross_fees(self, num_ticks, include_shares=False):
-        offsets = np.arange(self.pool_liquidity.shape[1])
-        paths, offsets = np.nonzero(offsets < self.width[:, None])
-        columns = self.start[paths] + offsets
-        gross0, gross1, shares = _tick_fees(
-            num_ticks, paths, columns, self.lp_liquidity, self.pool_liquidity[paths, offsets],
-            self.fees0[paths, offsets], self.fees1[paths, offsets], dense_shares=include_shares,
-        )
-        return gross0, gross1, shares if include_shares else None
-
-    def changed_paths(self, previous):
-        changed = np.zeros(len(self.start), dtype=bool)
-        for current, old in zip(self, previous):
-            different = current != old
-            changed |= different if current.ndim == 1 else different.any(axis=1)
-        return changed
+@njit(cache=True)
+def _simultaneous(sells, buys):
+    for i in range(len(sells)):
+        if sells[i] and buys[i]:
+            return True
+    return False
 
 
 class ModelDynamics(metaclass=abc.ABCMeta):
@@ -96,7 +66,6 @@ class ModelDynamics(metaclass=abc.ABCMeta):
     def get_arrivals(self, action: np.ndarray):
         return None, None
 
-
     def get_action_space(self) -> gymnasium.spaces.Space:
         pass
 
@@ -114,12 +83,8 @@ class ModelDynamics(metaclass=abc.ABCMeta):
         raise AttributeError("initial_price requires a midprice_model")
 
 
-
 class UniswapV3ModelDynamics(ModelDynamics):
-    """
-    Uniswap V3 Model Dynamics: Constant Product Market Maker with Concentrated Liquidity.
-
-    """
+    """Uniswap V3 pool dynamics with concentrated liquidity."""
 
     _standard_rebalance_fees = True
 
@@ -141,13 +106,15 @@ class UniswapV3ModelDynamics(ModelDynamics):
         *,
         cache_lp_fees: bool = True,
     ):
-        super().__init__(midprice_model = midprice_model,
-                         arrival_model = arrival_model,
-                         price_impact_model = price_impact_model,
-                         fee_accounting_model = fee_accounting_model,
-                         num_trajectories = num_trajectories,
-                         seed = seed,
-                         gas_cost_model = gas_cost_model)
+        super().__init__(
+            midprice_model=midprice_model,
+            arrival_model=arrival_model,
+            price_impact_model=price_impact_model,
+            fee_accounting_model=fee_accounting_model,
+            num_trajectories=num_trajectories,
+            seed=seed,
+            gas_cost_model=gas_cost_model,
+        )
 
         self.price_impact_model = self.price_impact_model or OneTickUniswapV3PriceImpact(
             num_trajectories=num_trajectories,
@@ -214,20 +181,8 @@ class UniswapV3ModelDynamics(ModelDynamics):
         Returns:
             Validated action with same shape, rounded to integers.
         """
-        action = action.copy()
-
-        action[:, 0] = np.round(action[:, 0])
-        action[:, 1] = np.round(action[:, 1])
-
-        action[:, 0] = np.clip(action[:, 0], -self.tau, self.tau - 1)
-        action[:, 1] = np.clip(action[:, 1], -self.tau + 1, self.tau)
-
-        invalid = action[:, 0] >= action[:, 1]
-        action[invalid, 1] = action[invalid, 0] + 1
-
-        action[:, 1] = np.clip(action[:, 1], -self.tau + 1, self.tau)
-
-        return action
+        offsets = validate_offsets(np.asarray(action, dtype=np.float64), self.tau)
+        return offsets.astype(action.dtype, copy=False)
 
     def _process_swap(self, active: np.ndarray, direction: int) -> None:
         """Process one swap side through price impact and fee accounting."""
@@ -341,7 +296,7 @@ class UniswapV3ModelDynamics(ModelDynamics):
     def get_pool_sqrt_price(self, state: dict = None) -> np.ndarray:
         """Return the pool sqrt price implied by the current tick lattice."""
         state = self._state_or_current(state)
-        current_tick = state[POOL_CURRENT_TICK_KEY].astype(np.int64)
+        current_tick = state[POOL_CURRENT_TICK_KEY].astype(np.int64, copy=False)
 
         if self.sqrt_grid is not None and self.tick_lower_global is not None:
             idx = current_tick - self.tick_lower_global
@@ -352,67 +307,58 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
     def _position_sqrt_bounds(self, state: dict = None):
         state = self._state_or_current(state)
-        sqrt_p_lower = np.sqrt(
-            self.exponential_value ** state[LP_TICK_LOWER_KEY].astype(np.float64)
-        )
-        sqrt_p_upper = np.sqrt(
-            self.exponential_value ** state[LP_TICK_UPPER_KEY].astype(np.float64)
-        )
-        return sqrt_p_lower, sqrt_p_upper
+        return self._sqrt_bounds(state[LP_TICK_LOWER_KEY], state[LP_TICK_UPPER_KEY])
 
-    def _tracked_range(self, lower, upper):
-        start = np.clip(lower - self.tick_lower_global, 0, self.num_ticks)
-        stop = np.clip(upper - self.tick_lower_global, 0, self.num_ticks)
-        return start, np.maximum(stop - start, 0)
+    def _sqrt_bounds(self, lower, upper):
+        return (np.sqrt(self.exponential_value ** lower.astype(np.float64)),
+                np.sqrt(self.exponential_value ** upper.astype(np.float64)))
 
-    def _position_fee_inputs(self, state):
-        """Gather only the intersection of each LP position with the tracked grid."""
-        start, width = self._tracked_range(state[LP_TICK_LOWER_KEY].astype(np.int64),
-                                           state[LP_TICK_UPPER_KEY].astype(np.int64))
-        offsets = np.arange(width.max(initial=0))
-        valid = offsets < width[:, None]
-        columns = np.minimum(start[:, None] + offsets, self.num_ticks - 1)
-        paths = np.arange(len(start))[:, None]
-        grids = (POOL_LIQUIDITY_ARRAY_KEY, FEES0_KEY, FEES1_KEY)
-        in_range = (np.where(valid, state[key][paths, columns], 0.0) for key in grids)
-        return _PositionFeeInputs(start, width, state[LP_LIQUIDITY_KEY].copy(), *in_range)
+    def _position_totals(self, state, cached=False):
+        lower, upper = state[LP_TICK_LOWER_KEY], state[LP_TICK_UPPER_KEY]
+        n = len(lower)
+        cache = self._fee_cache if cached else None
+        values = (lower, upper, self.tick_lower_global, state[LP_LIQUIDITY_KEY],
+                  state[POOL_LIQUIDITY_ARRAY_KEY], state[FEES0_KEY], state[FEES1_KEY])
+        if cache is None or cache.num_ticks != self.num_ticks or len(cache.start) != n:
+            cache = FeeCache.create(n, min(2 * self.tau, self.num_ticks), self.num_ticks)
+        starts, widths, paths, resize = changed_positions(cache, *values)
+        if resize:
+            cache = FeeCache.create(n, widths.max(), self.num_ticks)
+            starts, widths, paths, _ = changed_positions(cache, *values)
+        if cached:
+            self._fee_cache = cache
+        if len(paths):
+            return _PositionFeeInputs(starts, widths, paths).gross_fees(cache)
+        return cache.gross0, cache.gross1
 
     def _standard_fee_grids(self, state):
-        shape = (state[LP_LIQUIDITY_KEY].size, self.num_ticks)
-        return (state[LP_LIQUIDITY_KEY].dtype == np.float64
-                and all(state[key].shape == shape and state[key].dtype == np.float64
-                        and state[key].flags.c_contiguous
-                        for key in (POOL_LIQUIDITY_ARRAY_KEY, FEES0_KEY, FEES1_KEY)))
+        """Keep broadcasting, unusual layouts and array subclass hooks in NumPy."""
+        liquidity = state[LP_LIQUIDITY_KEY]
+        if liquidity.ndim != 1 or liquidity.dtype != np.float64:
+            return False
+        shape = (len(liquidity), self.num_ticks)
+        for key in (POOL_LIQUIDITY_ARRAY_KEY, FEES0_KEY, FEES1_KEY):
+            grid = state[key]
+            if (type(grid) is not np.ndarray or grid.shape != shape
+                    or grid.dtype != np.float64 or not grid.flags.c_contiguous):
+                return False
+        return True
 
     def _compute_gross_lp_fees(self, state: dict = None):
         """Return gross fees and the per-tick share matrix for collection."""
         state = self._state_or_current(state)
-        if self._standard_fee_grids(state):
-            return self._position_fee_inputs(state).gross_fees(self.num_ticks, include_shares=True)
-
-        lp_liq = state[LP_LIQUIDITY_KEY]
-        lp_lower = state[LP_TICK_LOWER_KEY].astype(np.int64)
-        lp_upper = state[LP_TICK_UPPER_KEY].astype(np.int64)
-        pool_liq = state[POOL_LIQUIDITY_ARRAY_KEY]
-
-        tick_indices = np.arange(self.num_ticks)
-        absolute_ticks = self.tick_lower_global + tick_indices
-
-        in_range = (absolute_ticks[None, :] >= lp_lower[:, None]) & \
-                   (absolute_ticks[None, :] < lp_upper[:, None])
-
-        total_liq_safe = np.where(pool_liq > 0, pool_liq, 1.0)
-        lp_share = np.where(pool_liq > 0, lp_liq[:, None] / total_liq_safe, 0.0)
-        lp_share_in_range = lp_share * in_range
-
-        gross_fee0 = np.sum(state[FEES0_KEY] * lp_share_in_range, axis=1)
-        gross_fee1 = np.sum(state[FEES1_KEY] * lp_share_in_range, axis=1)
-
-        return gross_fee0, gross_fee1, lp_share_in_range
+        pool = state[POOL_LIQUIDITY_ARRAY_KEY]
+        ticks = self.tick_lower_global + np.arange(self.num_ticks)
+        in_range = ((ticks >= state[LP_TICK_LOWER_KEY].astype(np.int64)[:, None])
+                    & (ticks < state[LP_TICK_UPPER_KEY].astype(np.int64)[:, None]))
+        shares = np.divide(state[LP_LIQUIDITY_KEY][:, None], pool,
+                           out=np.zeros(in_range.shape), where=(pool > 0) & in_range)
+        return (np.sum(state[FEES0_KEY] * shares, axis=1),
+                np.sum(state[FEES1_KEY] * shares, axis=1), shares)
 
     def _gross_lp_fee_totals(self, state):
         if type(self) is UniswapV3ModelDynamics and self._standard_fee_grids(state):
-            return self._position_fee_inputs(state).gross_fees(self.num_ticks)[:2]
+            return self._position_totals(state)
         return self._compute_gross_lp_fees(state)[:2]
 
     def _claimable_lp_fees(self, state: dict = None, include_gross: bool = False):
@@ -431,55 +377,36 @@ class UniswapV3ModelDynamics(ModelDynamics):
         """Return LP claimable fees since entry snapshots without mutating state."""
         return self._claimable_lp_fees(state)
 
-    def compute_lp_alpha(self, state: dict = None) -> np.ndarray:
-        """Return the LP's token0 value fraction for observation/reward features."""
-        state = self._state_or_current(state)
-        has_position = state[LP_LIQUIDITY_KEY] > 0
-        sqrt_p_lower, sqrt_p_upper = self._position_sqrt_bounds(state)
-        alpha = self._compute_token0_fraction_vec(
-            self.get_pool_sqrt_price(state),
-            sqrt_p_lower,
-            sqrt_p_upper,
+    def _position_metrics(self, state, roots, unclaimed_fees):
+        return lp_metrics(
+            state[LP_LIQUIDITY_KEY], state[ASSET_PRICE_KEY], roots,
+            *self._position_sqrt_bounds(state), state[INITIAL_WEALTH_KEY],
+            state[LP_EVER_DEPLOYED_KEY], *unclaimed_fees,
         )
-        return np.where(has_position, alpha, 0.0)
+
+    def compute_lp_alpha(self, state: dict = None) -> np.ndarray:
+        """Return the LP's token0 value fraction."""
+        state = self._state_or_current(state)
+        alpha = self._compute_token0_fraction_vec(self.get_pool_sqrt_price(state),
+                                                  *self._position_sqrt_bounds(state))
+        return np.where(state[LP_LIQUIDITY_KEY] > 0, alpha, 0.0)
 
     def compute_lp_token0_amount(self, state: dict = None) -> np.ndarray:
         """Return absolute token0 holdings represented by the active LP position."""
         state = self._state_or_current(state)
-        lp_liq = state[LP_LIQUIDITY_KEY]
-        has_position = lp_liq > 0
-        sqrt_p = self.get_pool_sqrt_price(state)
-        sqrt_p_lower, sqrt_p_upper = self._position_sqrt_bounds(state)
-
-        x_in = lp_liq * (1.0 / sqrt_p - 1.0 / sqrt_p_upper)
-        x_below = lp_liq * (1.0 / sqrt_p_lower - 1.0 / sqrt_p_upper)
-        above = sqrt_p >= sqrt_p_upper
-        below = sqrt_p <= sqrt_p_lower
-        token0_amount = np.where(above, 0.0, np.where(below, x_below, x_in))
-        return np.where(has_position, token0_amount, 0.0)
+        lower, upper = self._position_sqrt_bounds(state)
+        root = np.clip(self.get_pool_sqrt_price(state), lower, upper)
+        return np.maximum(state[LP_LIQUIDITY_KEY], 0.0) * (1.0 / root - 1.0 / upper)
 
     def compute_portfolio_value(self, state: dict = None, *, unclaimed_fees=None) -> np.ndarray:
         """Return LP mark-to-market wealth including currently unclaimed fees."""
         state = self._state_or_current(state)
-        lp_liq = state[LP_LIQUIDITY_KEY]
-        has_position = lp_liq > 0
-        sqrt_p_lower, sqrt_p_upper = self._position_sqrt_bounds(state)
-
-        pos_value = get_position_value_vec(
-            lp_liq,
-            state[ASSET_PRICE_KEY],
-            self.get_pool_sqrt_price(state),
-            sqrt_p_lower,
-            sqrt_p_upper,
-        )
         if unclaimed_fees is None:
             unclaimed_fees = self.compute_unclaimed_fees(state)
-        unclaimed0, unclaimed1 = unclaimed_fees
-        unclaimed_value = unclaimed0 * state[ASSET_PRICE_KEY] + unclaimed1
-        no_pos_value = np.where(
-            state[LP_EVER_DEPLOYED_KEY], 0.0, state[INITIAL_WEALTH_KEY]
-        )
-        return np.where(has_position, pos_value + unclaimed_value, no_pos_value)
+        else:
+            shape = state[LP_LIQUIDITY_KEY].shape
+            unclaimed_fees = tuple(np.broadcast_to(fees, shape) for fees in unclaimed_fees)
+        return self._position_metrics(state, self.get_pool_sqrt_price(state), unclaimed_fees)[0]
 
     def _collect_lp_fees(self):
         """
@@ -495,59 +422,36 @@ class UniswapV3ModelDynamics(ModelDynamics):
             self._claimable_lp_fees(include_gross=True)
         )
 
-        safe_gross0 = np.where(gross_fee0 > 0, gross_fee0, 1.0)
-        safe_gross1 = np.where(gross_fee1 > 0, gross_fee1, 1.0)
-        net_ratio0 = np.where(gross_fee0 > 0, net_fee0 / safe_gross0, 0.0)
-        net_ratio1 = np.where(gross_fee1 > 0, net_fee1 / safe_gross1, 0.0)
-
-        self.state[FEES0_KEY] -= self.state[FEES0_KEY] * lp_share_in_range * net_ratio0[:, None]
-        self.state[FEES1_KEY] -= self.state[FEES1_KEY] * lp_share_in_range * net_ratio1[:, None]
-
-        self.state[LP_FEE_SNAPSHOT0_KEY] = np.zeros(self.num_trajectories, dtype=np.float64)
-        self.state[LP_FEE_SNAPSHOT1_KEY] = np.zeros(self.num_trajectories, dtype=np.float64)
+        for key, snapshot, net, gross in (
+            (FEES0_KEY, LP_FEE_SNAPSHOT0_KEY, net_fee0, gross_fee0),
+            (FEES1_KEY, LP_FEE_SNAPSHOT1_KEY, net_fee1, gross_fee1),
+        ):
+            ratio = np.divide(net, gross, out=np.zeros_like(net), where=gross > 0)
+            self.state[key] -= self.state[key] * lp_share_in_range * ratio[:, None]
+            self.state[snapshot] = np.zeros(self.num_trajectories)
 
         return net_fee0, net_fee1
 
-    def _cached_claimable_lp_fees(self):
-        """Reuse gross totals for paths with identical fee inputs; snapshots stay live."""
-        inputs = self._position_fee_inputs(self.state)
-        cache = self._fee_cache
-        if (cache is None or cache[0] != self.num_ticks
-                or cache[1].pool_liquidity.shape != inputs.pool_liquidity.shape):
-            gross0, gross1, _ = inputs.gross_fees(self.num_ticks)
-        else:
-            _, previous, gross0, gross1 = cache
-            changed = inputs.changed_paths(previous)
-            if changed.any():
-                subset = _PositionFeeInputs(*(field[changed] for field in inputs))
-                gross0[changed], gross1[changed], _ = subset.gross_fees(self.num_ticks)
-        self._fee_cache = self.num_ticks, inputs, gross0, gross1
-        return (np.maximum(gross0 - self.state[LP_FEE_SNAPSHOT0_KEY], 0.0),
-                np.maximum(gross1 - self.state[LP_FEE_SNAPSHOT1_KEY], 0.0))
-
     def _accrue_lp_fees(self):
-        """Refresh LP_UNCLAIMED_FEES and roll the per-step delta into LP_COLLECTED_FEES.
+        """Refresh pending fees and count positive deltas without collecting from the pool."""
+        state = self.state
+        if type(self) is UniswapV3ModelDynamics and self._standard_fee_grids(state):
+            if not self.cache_lp_fees:
+                self._fee_cache = None
+            gross0, gross1 = self._position_totals(state, cached=self.cache_lp_fees)
+            state[LP_UNCLAIMED_FEES0_KEY], state[LP_UNCLAIMED_FEES1_KEY] = accrue(
+                gross0, gross1, state[LP_FEE_SNAPSHOT0_KEY], state[LP_FEE_SNAPSHOT1_KEY],
+                state[LP_UNCLAIMED_FEES0_KEY], state[LP_UNCLAIMED_FEES1_KEY],
+                state[LP_COLLECTED_FEES0_KEY], state[LP_COLLECTED_FEES1_KEY],
+            )
+            return
 
-        Called at the end of every update_state (after swaps). Read-only with respect
-        to pool fee arrays and snapshots — this is pure bookkeeping so the reward
-        function can see fee income on hold steps, without interfering with the
-        rebalance-time collection path.
-
-        Delta is clamped at zero so that a rebalance (which drops unclaimed back to 0)
-        does not subtract from the cumulative lifetime counter.
-        """
-        if (self.cache_lp_fees and type(self) is UniswapV3ModelDynamics
-                and self._standard_fee_grids(self.state)):
-            new_unclaimed0, new_unclaimed1 = self._cached_claimable_lp_fees()
-        else:
-            self._fee_cache = None
-            new_unclaimed0, new_unclaimed1 = self._claimable_lp_fees()
-        delta0 = new_unclaimed0 - self.state[LP_UNCLAIMED_FEES0_KEY]
-        delta1 = new_unclaimed1 - self.state[LP_UNCLAIMED_FEES1_KEY]
-        self.state[LP_COLLECTED_FEES0_KEY] += np.maximum(delta0, 0.0)
-        self.state[LP_COLLECTED_FEES1_KEY] += np.maximum(delta1, 0.0)
-        self.state[LP_UNCLAIMED_FEES0_KEY] = new_unclaimed0
-        self.state[LP_UNCLAIMED_FEES1_KEY] = new_unclaimed1
+        self._fee_cache = None
+        net0, net1 = self._claimable_lp_fees()
+        state[LP_COLLECTED_FEES0_KEY] += np.maximum(net0 - state[LP_UNCLAIMED_FEES0_KEY], 0.0)
+        state[LP_COLLECTED_FEES1_KEY] += np.maximum(net1 - state[LP_UNCLAIMED_FEES1_KEY], 0.0)
+        state[LP_UNCLAIMED_FEES0_KEY] = net0
+        state[LP_UNCLAIMED_FEES1_KEY] = net1
 
     def _compute_token0_fraction_vec(self, sqrt_p, sqrt_p_lower, sqrt_p_upper):
         """
@@ -559,29 +463,21 @@ class UniswapV3ModelDynamics(ModelDynamics):
         - in range: P*(1/√P - 1/√P_U) / (P*(1/√P - 1/√P_U) + (√P - √P_L))
           where P = sqrt_p**2 (pool price)
         """
-        above = sqrt_p >= sqrt_p_upper
-        below = sqrt_p <= sqrt_p_lower
-        in_range = ~above & ~below
-
-        numerator = np.where(in_range, sqrt_p**2 * (1.0 / sqrt_p - 1.0 / sqrt_p_upper), 0.0)
-        denominator = numerator + np.where(in_range, sqrt_p - sqrt_p_lower, 0.0)
-        safe_denom = np.where(denominator > 0, denominator, 1.0)
-        alpha_in_range = np.where(denominator > 0, numerator / safe_denom, 0.5)
-
-        return np.where(above, 0.0, np.where(below, 1.0, alpha_in_range))
+        return token0_fractions(sqrt_p, sqrt_p_lower, sqrt_p_upper)
 
     def _rebalance(self, action: np.ndarray, rebalance_mask: np.ndarray = None):
         """
         Rebalance LP position: withdraw old position + fees, deploy into new range.
 
-        Called at the start of update_state() before xi computation and swaps.
+        Called at the start of update_state() before swaps.
 
         Args:
             action: (num_trajectories, 2) validated action [lower_offset, upper_offset]
             rebalance_mask: Optional boolean mask (num_trajectories,). If provided,
                 only trajectories where mask is True are rebalanced; others are held.
         """
-        paths = np.arange(self.num_trajectories) if rebalance_mask is None else np.flatnonzero(rebalance_mask)
+        paths = (np.arange(self.num_trajectories) if rebalance_mask is None
+                 else rebalance_mask.nonzero()[0])
         if not len(paths):
             return
 
@@ -589,6 +485,7 @@ class UniswapV3ModelDynamics(ModelDynamics):
         if range_fees or len(paths) == self.num_trajectories:
             self._rebalance_positions(action[paths], paths, range_fees)
         else:
+            # A custom collection hook sees the entire batch. Restore held rows afterwards.
             hold_mask = ~rebalance_mask
             _SAVE_KEYS = [
                 LP_LIQUIDITY_KEY, LP_TICK_LOWER_KEY, LP_TICK_UPPER_KEY,
@@ -597,39 +494,57 @@ class UniswapV3ModelDynamics(ModelDynamics):
                 LP_FEE_SNAPSHOT0_KEY, LP_FEE_SNAPSHOT1_KEY,
                 POOL_LIQUIDITY_ARRAY_KEY, FEES0_KEY, FEES1_KEY,
             ]
-            saved = {k: self.state[k][hold_mask].copy() for k in _SAVE_KEYS}
+            saved = {k: self.state[k][hold_mask] for k in _SAVE_KEYS}
             self._rebalance_positions(action, np.arange(self.num_trajectories), range_fees)
             for key, value in saved.items():
                 self.state[key][hold_mask] = value
 
-    def _range_ticks(self, lower, upper):
-        """Return unique (local row, tracked tick) pairs for half-open ranges."""
-        start, width = self._tracked_range(lower, upper)
+    def _edit_position_grid(self, paths, adding, range_fees):
+        """Use NumPy indexing for array subclasses and custom collection methods."""
+        state = self.state
+        start, width = tracked_ranges(state[LP_TICK_LOWER_KEY][paths], state[LP_TICK_UPPER_KEY][paths],
+                                      self.tick_lower_global, self.num_ticks)
+        liquidity = state[LP_LIQUIDITY_KEY]
+        pool = state[POOL_LIQUIDITY_ARRAY_KEY]
+        if not adding:
+            width = np.where(liquidity[paths] > 0, width, 0)
         rows, offsets = np.nonzero(np.arange(width.max(initial=0)) < width[:, None])
-        return rows, start[rows] + offsets
+        cells = paths[rows], start[rows] + offsets
+        if adding:
+            pool[cells] += liquidity[cells[0]]
+        if range_fees:
+            fees = self._indexed_fees(paths, rows, cells, adding)
+        else:
+            fees = self._gross_lp_fee_totals(state) if adding else self._collect_lp_fees()
+        if not adding:
+            state[POOL_LIQUIDITY_ARRAY_KEY][cells] -= liquidity[cells[0]]
+        return fees
 
-    def _rebalance_tick_fees(self, paths, rows, ticks):
+    def _indexed_fees(self, paths, rows, cells, adding):
         state = self.state
-        cells = (paths[rows], ticks)
-        if self._standard_fee_grids(state):
-            return _tick_fees(
-                self.num_ticks, rows, ticks, state[LP_LIQUIDITY_KEY][paths],
-                state[POOL_LIQUIDITY_ARRAY_KEY][cells], state[FEES0_KEY][cells], state[FEES1_KEY][cells],
-            )
-        gross0, gross1, shares = self._compute_gross_lp_fees(state)
-        return gross0[paths], gross1[paths], shares[cells]
-
-    def _collect_rebalance_fees(self, paths, rows, ticks):
-        state = self.state
-        cells = (paths[rows], ticks)
-        gross0, gross1, shares = self._rebalance_tick_fees(paths, rows, ticks)
-        fee0 = np.maximum(gross0 - state[LP_FEE_SNAPSHOT0_KEY][paths], 0.0)
-        fee1 = np.maximum(gross1 - state[LP_FEE_SNAPSHOT1_KEY][paths], 0.0)
-        for key, net, gross in ((FEES0_KEY, fee0, gross0), (FEES1_KEY, fee1, gross1)):
-            ratio = np.divide(net, gross, out=np.zeros_like(net), where=gross > 0)
+        if all(state[k].dtype == np.float64 and state[k].flags.c_contiguous
+               for k in (POOL_LIQUIDITY_ARRAY_KEY, FEES0_KEY, FEES1_KEY)):
+            # Read only selected cells through the subclass's indexing methods.
+            pool = state[POOL_LIQUIDITY_ARRAY_KEY][cells]
+            shares = np.divide(state[LP_LIQUIDITY_KEY][cells[0]], pool,
+                               out=np.zeros_like(pool), where=pool > 0)
+            weighted = np.zeros((len(paths), self.num_ticks))
+            weighted[rows, cells[1]] = state[FEES0_KEY][cells] * shares
+            gross0 = weighted.sum(axis=1)
+            weighted[rows, cells[1]] = state[FEES1_KEY][cells] * shares
+            gross1 = weighted.sum(axis=1)
+        else:
+            gross0, gross1, shared = self._compute_gross_lp_fees(state)
+            gross0, gross1, shares = gross0[paths], gross1[paths], shared[cells]
+        if adding:
+            return gross0, gross1
+        net0 = np.maximum(gross0 - state[LP_FEE_SNAPSHOT0_KEY][paths], 0.0)
+        net1 = np.maximum(gross1 - state[LP_FEE_SNAPSHOT1_KEY][paths], 0.0)
+        for key, net, gross in ((FEES0_KEY, net0, gross0), (FEES1_KEY, net1, gross1)):
             amounts = state[key][cells]
+            ratio = np.divide(net, gross, out=np.zeros_like(net), where=gross > 0)
             state[key][cells] = amounts - amounts * shares * ratio[rows]
-        return fee0, fee1
+        return net0, net1
 
     def _set_position_values(self, key, selection, values):
         if isinstance(selection, slice):
@@ -643,81 +558,49 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
     def _rebalance_positions(self, action, paths, range_fees):
         state = self.state
-        selection = paths if range_fees else slice(None)
-        sqrt_p = state[POOL_SQRT_PRICE_KEY][selection]
-        external_price = state[ASSET_PRICE_KEY][selection]
-        current_tick = state[POOL_CURRENT_TICK_KEY][selection].astype(np.int64)
-        lp_liq = state[LP_LIQUIDITY_KEY][selection]
+        current = state[POOL_CURRENT_TICK_KEY][paths].astype(np.int64, copy=False)
+        new_lower = current + action[:, 0].astype(np.int64)
+        new_upper = current + action[:, 1].astype(np.int64)
+        old_bounds = self._sqrt_bounds(state[LP_TICK_LOWER_KEY][paths], state[LP_TICK_UPPER_KEY][paths])
+        new_bounds = self._sqrt_bounds(new_lower, new_upper)
+        gas = state.get(GAS_COST_KEY, self.gas_cost)
+        if not isinstance(gas, np.ndarray) or gas.shape != (self.num_trajectories,):
+            gas = np.broadcast_to(np.asarray(gas, dtype=np.float64), (self.num_trajectories,))
 
-        has_position = lp_liq > 0
-
-        ever_deployed = state[LP_EVER_DEPLOYED_KEY][paths]
-        wealth = np.where(ever_deployed, 0.0, state[INITIAL_WEALTH_KEY][paths])
-
-        if np.any(has_position):
-            lp_lower = state[LP_TICK_LOWER_KEY][paths].astype(np.int64)
-            lp_upper = state[LP_TICK_UPPER_KEY][paths].astype(np.int64)
-            sqrt_p_lower = np.sqrt(self.exponential_value ** lp_lower.astype(np.float64))
-            sqrt_p_upper = np.sqrt(self.exponential_value ** lp_upper.astype(np.float64))
-
-            pos_value = get_position_value_vec(lp_liq, external_price, sqrt_p, sqrt_p_lower, sqrt_p_upper)
-
-            rows, ticks = self._range_ticks(lp_lower, np.where(has_position, lp_upper, lp_lower))
-            cells = (paths[rows], ticks)
-            fee0, fee1 = (self._collect_rebalance_fees(paths, rows, ticks) if range_fees
-                          else self._collect_lp_fees())
-
-            fee_value = fee0 * external_price + fee1
-
-            wealth_with_pos = pos_value + fee_value
-
-            alpha_pos = self._compute_token0_fraction_vec(sqrt_p, sqrt_p_lower, sqrt_p_upper)
-            token0_value = alpha_pos * pos_value + fee0 * external_price
-            alpha_current = np.zeros(len(paths), dtype=np.float64)
-            np.divide(
-                token0_value,
-                wealth_with_pos,
-                out=alpha_current,
-                where=wealth_with_pos > 0,
+        position = (state[LP_LIQUIDITY_KEY], state[LP_TICK_LOWER_KEY], state[LP_TICK_UPPER_KEY],
+                    state[LP_EVER_DEPLOYED_KEY], state[LP_FEE_SNAPSHOT0_KEY], state[LP_FEE_SNAPSHOT1_KEY],
+                    state[LP_UNCLAIMED_FEES0_KEY], state[LP_UNCLAIMED_FEES1_KEY])
+        if (range_fees and self._standard_fee_grids(state)
+                and state[LP_TICK_LOWER_KEY].dtype == state[LP_TICK_UPPER_KEY].dtype == np.int64
+                and all(a.dtype == np.float64 for a in position[4:])
+                and all(a.flags.writeable for a in position)):
+            rebalance_batch(
+                paths, self.tick_lower_global, position,
+                (state[POOL_LIQUIDITY_ARRAY_KEY], state[FEES0_KEY], state[FEES1_KEY]),
+                (state[INITIAL_WEALTH_KEY], state[ASSET_PRICE_KEY], state[POOL_SQRT_PRICE_KEY]),
+                (gas, self.swap_fee_rate), (new_lower, new_upper), old_bounds, new_bounds,
             )
+            return
 
-            wealth = np.where(has_position, wealth_with_pos, wealth)
-
-            self.state[POOL_LIQUIDITY_ARRAY_KEY][cells] -= lp_liq[rows]
-
-        new_lower = current_tick + np.round(action[:, 0]).astype(np.int64)
-        new_upper = current_tick + np.round(action[:, 1]).astype(np.int64)
-
-        sqrt_p_new_lower = np.sqrt(self.exponential_value ** new_lower.astype(np.float64))
-        sqrt_p_new_upper = np.sqrt(self.exponential_value ** new_upper.astype(np.float64))
-
-        if np.any(has_position):
-            alpha_new = self._compute_token0_fraction_vec(sqrt_p, sqrt_p_new_lower, sqrt_p_new_upper)
-            swap_cost = self.swap_fee_rate * np.abs(alpha_new - alpha_current) * wealth
-            current_gas_cost = np.broadcast_to(self.state.get(GAS_COST_KEY, self.gas_cost),
-                                               (self.num_trajectories,))[paths]
-            total_cost = np.where(has_position, current_gas_cost + swap_cost, 0.0)
-            wealth = np.maximum(wealth - total_cost, 0.0)
-
-        value_per_L = get_position_value_vec(
-            np.ones(len(paths)), external_price, sqrt_p, sqrt_p_new_lower, sqrt_p_new_upper
+        # Nonstandard arrays and fee hooks need normal NumPy indexing.
+        selection = paths if range_fees else slice(None)
+        old_liquidity = state[LP_LIQUIDITY_KEY][paths]
+        if (old_liquidity > 0).any():
+            fee0, fee1 = self._edit_position_grid(paths, False, range_fees)
+        else:
+            fee0 = fee1 = np.zeros(len(paths))
+        new_L = position_sizes(
+            paths, old_liquidity, state[INITIAL_WEALTH_KEY], state[LP_EVER_DEPLOYED_KEY],
+            state[ASSET_PRICE_KEY], state[POOL_SQRT_PRICE_KEY],
+            *old_bounds, *new_bounds, fee0, fee1, gas, self.swap_fee_rate,
         )
-
-        new_L = np.where(value_per_L > 0, wealth / value_per_L, 0.0)
-
-        rows, ticks = self._range_ticks(new_lower, new_upper)
-        cells = (paths[rows], ticks)
-        self.state[POOL_LIQUIDITY_ARRAY_KEY][cells] += new_L[rows]
 
         self._set_position_values(LP_LIQUIDITY_KEY, selection, new_L)
         self._set_position_values(LP_TICK_LOWER_KEY, selection, new_lower)
         self._set_position_values(LP_TICK_UPPER_KEY, selection, new_upper)
         self.state[LP_EVER_DEPLOYED_KEY][paths] |= new_L > 0
 
-        if range_fees:
-            snapshot0, snapshot1, _ = self._rebalance_tick_fees(paths, rows, ticks)
-        else:
-            snapshot0, snapshot1 = self._gross_lp_fee_totals(self.state)
+        snapshot0, snapshot1 = self._edit_position_grid(paths, True, range_fees)
         self._set_position_values(LP_FEE_SNAPSHOT0_KEY, selection, snapshot0)
         self._set_position_values(LP_FEE_SNAPSHOT1_KEY, selection, snapshot1)
 
@@ -726,7 +609,7 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
     def update_state(self, arrivals: np.ndarray, action: np.ndarray):
         """
-        Process one timestep: rebalance LP, execute swaps, advance time.
+        Rebalance the LP, execute swaps and accrue the resulting fees.
 
         Arrivals are Bernoulli trials: at most one sell and one buy per step.
         When both arrive simultaneously, execution order is randomized.
@@ -741,15 +624,14 @@ class UniswapV3ModelDynamics(ModelDynamics):
             raise ValueError("State not initialized. Call reset() first.")
 
         if action is not None:
-            tick_action = self.validate_action(action[:, :2])
-            rebalance_mask = action[:, 2] <= 0 if action.shape[1] >= 3 else None
-            self._rebalance(tick_action, rebalance_mask)
+            mask = action[:, 2] <= 0 if action.shape[1] >= 3 else None
+            if mask is None or mask.any():
+                self._rebalance(self.validate_action(action[:, :2]), mask)
 
+        # Impact models may filter their masks in place. Keep observed arrivals intact.
         sell_active = arrivals[:, 0].astype(bool)
         buy_active = arrivals[:, 1].astype(bool)
-
-        both = sell_active & buy_active
-        sell_first = bool(self.rng.integers(0, 2)) if np.any(both) else True
+        sell_first = not _simultaneous(sell_active, buy_active) or self.rng.integers(0, 2)
 
         if sell_first:
             self._process_swap(sell_active, -1)

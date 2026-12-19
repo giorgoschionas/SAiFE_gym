@@ -88,6 +88,17 @@ def _fixed_sampler(values):
 
 
 class TestOneTickUniswapV3PriceImpact:
+    @pytest.mark.parametrize("shape", [(10,), (1, 10)])
+    def test_shared_liquidity_for_inactive_and_active_paths(self, shape):
+        state, grid = _make_state(num_trajectories=2)
+        state[POOL_LIQUIDITY_ARRAY_KEY] = state[POOL_LIQUIDITY_ARRAY_KEY][0].reshape(shape)
+        model = OneTickUniswapV3PriceImpact(num_trajectories=2)
+        kwargs = dict(tick_lower_global=100, sqrt_grid=grid, num_ticks=10)
+        assert model.process_swap(state, np.array([False, False]), 1, **kwargs) is None
+        result = model.process_swap(state, np.array([False, True]), 1, **kwargs)
+        np.testing.assert_array_equal(result.amounts, [1e6 * (grid[6] - grid[5])])
+        np.testing.assert_array_equal(state[POOL_CURRENT_TICK_KEY], [105, 106])
+
     def test_inactive_mask_leaves_state_unchanged(self):
         state, sqrt_grid = _make_state(num_trajectories=2)
         before = {key: value.copy() for key, value in state.items()}
@@ -1401,6 +1412,21 @@ class TestUniswapV3FeeAccounting:
 
 
 class TestUniswapV3ModelDynamicsPriceImpactWiring:
+    def test_filtering_swaps_preserves_observed_arrivals(self):
+        from SAiFE_gym.gym.AMMEnvironment import AMMEnvironment
+
+        class FilteringImpact:
+            def process_swap(self, state, active, direction, **kwargs):
+                active[:] = False
+
+        env = AMMEnvironment(num_trajectories=2)
+        env.reset(seed=42)
+        model = env.model_dynamics
+        model.price_impact_model = FilteringImpact()
+        model.last_arrivals[:] = [[True, False], [True, True]]
+        model.update_state(model.last_arrivals, None)
+        np.testing.assert_array_equal(model.last_arrivals, [[True, False], [True, True]])
+
     def test_default_models_are_configured(self):
         model = UniswapV3ModelDynamics(num_trajectories=2)
 
