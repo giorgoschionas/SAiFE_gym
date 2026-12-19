@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from experiments.domain_randomization_rl.evaluation_grid import configured_evaluation_grid  # noqa: E402
-from experiments.domain_randomization_rl.policy_behavior_diagnostics import (  # noqa: E402
+from experiments.domain_randomization_rl.evaluation_grid import configured_evaluation_grid
+from experiments.domain_randomization_rl.policy_behavior_diagnostics import (
     BEHAVIOR_DIAGNOSTIC_COLUMNS,
     FRACTION_BEHAVIOR_DIAGNOSTIC_COLUMNS,
     NONNEGATIVE_BEHAVIOR_DIAGNOSTIC_COLUMNS,

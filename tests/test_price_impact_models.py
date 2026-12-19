@@ -610,8 +610,6 @@ class TestLiquidityDepthUniswapV3PriceImpact:
         state[POOL_LIQUIDITY_ARRAY_KEY][:, indices] *= (
             target_capacities / capacity(state, sqrt_grid, 0, indices)
         )
-        # Identical total depth, different execution order. Seeded rounding
-        # leaves the residual budgets below the next boundary in both rows.
         fee_multiplier = 0.25
         model = LiquidityDepthUniswapV3PriceImpact(
             trade_size_sampler=_fixed_sampler(125.0),
@@ -670,7 +668,6 @@ class TestLiquidityDepthUniswapV3PriceImpact:
             np.array([10.0, 1000.0]) / capacity(state, sqrt_grid, 0, indices)
         )
         capacities = capacity(state, sqrt_grid, 0, indices)
-        # One exactly affordable interval, then 20% and 95% of the next one.
         curve_inputs = capacities[0] + np.array([0.0, 0.2, 0.95]) * capacities[1]
         model = LiquidityDepthUniswapV3PriceImpact(
             trade_size_sampler=_fixed_sampler(curve_inputs),
@@ -814,8 +811,6 @@ class TestLiquidityDepthUniswapV3PriceImpact:
         tick_lower_global = 100
         fee_multiplier = 0.25
         state, sqrt_grid = _make_state(num_trajectories=5)
-        # Trajectories 0 and 2 move one and five ticks, respectively; the others
-        # are inactive, have a zero-sized order, or are already at the boundary.
         indices = np.array([9, 7, 5, 9, 10])
         if direction == -1:
             indices = num_ticks - indices

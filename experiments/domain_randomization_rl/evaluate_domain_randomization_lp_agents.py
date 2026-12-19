@@ -30,11 +30,11 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from experiments.domain_randomization_rl.evaluation_grid import configured_evaluation_grid  # noqa: E402
-from experiments.domain_randomization_rl.policy_behavior_diagnostics import BEHAVIOR_DIAGNOSTIC_COLUMNS  # noqa: E402
-from experiments.domain_randomization_rl import train_domain_randomization_lp_agent as training  # noqa: E402
-from experiments.domain_randomization_rl.fast_lp_evaluation import make_evaluation_env  # noqa: E402
-from SAiFE_gym.gym.simulation_core import (  # noqa: E402
+from experiments.domain_randomization_rl.evaluation_grid import configured_evaluation_grid
+from experiments.domain_randomization_rl.policy_behavior_diagnostics import BEHAVIOR_DIAGNOSTIC_COLUMNS
+from experiments.domain_randomization_rl import train_domain_randomization_lp_agent as training
+from experiments.domain_randomization_rl.fast_lp_evaluation import make_evaluation_env
+from SAiFE_gym.gym.simulation_core import (
     DEFAULT_BACKGROUND_LIQUIDITY,
     validate_background_liquidity,
 )
@@ -85,14 +85,13 @@ def parse_args(argv=None):
 
 def load_config(run_dir):
     config = json.loads((run_dir / "config.json").read_text())
-    # Old runs predate the configurable background and always used 100,000.
     config["background_liquidity"] = validate_background_liquidity(
         config.get("background_liquidity", DEFAULT_BACKGROUND_LIQUIDITY)
     )
     missing = REQUIRED_CONFIG - config.keys()
     if missing:
         raise ValueError(f"missing configuration fields in {run_dir}: {sorted(missing)}")
-    configured_evaluation_grid(config)  # Validate the historical axes and bounds layout.
+    configured_evaluation_grid(config)
     for name in ("train_sigma_range", "train_arrival_rate_range"):
         bounds = config[name]
         if len(bounds) != 2 or not np.all(np.isfinite(bounds)) or not 0 <= bounds[0] <= bounds[1]:
@@ -347,7 +346,7 @@ def build_jobs(cli):
     for run_index, (path, config) in enumerate(configs):
         for policy in cli.policies:
             if policy == "periodic_rebalance" and run_index > 0:
-                continue  # The same fixed baseline is not another training replicate.
+                continue
             if policy != "periodic_rebalance":
                 required = [path / f"{policy}.zip"]
                 if config["normalise_obs"]:

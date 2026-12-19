@@ -17,8 +17,6 @@ from SAiFE_gym.rewards.RewardFunctions import RunningInventoryPenalty
 
 
 class RangeFeeDynamics(UniswapV3ModelDynamics):
-    # Only interim accrual changes here. Collection and entry snapshots use
-    # the simulator's standard full-width reduction.
     _standard_rebalance_fees = True
 
     def _claimable_lp_fees(self, state=None, include_gross=False):
@@ -47,11 +45,8 @@ class RangeFeeDynamics(UniswapV3ModelDynamics):
 
 class InventoryEvaluationEnvironment(AMMEnvironment):
     def step(self, action):
-        # This exact reward class reads only previous portfolio value. Other
-        # rewards keep the original full-state snapshot behavior.
         if type(self.reward_function) is not RunningInventoryPenalty:
             return super().step(action)
-        # dt uses both current and next TIME_KEY in RunningInventoryPenalty.
         from SAiFE_gym.gym.index_names import TIME_KEY
         current = {
             key: self.model_dynamics.state[key].copy()

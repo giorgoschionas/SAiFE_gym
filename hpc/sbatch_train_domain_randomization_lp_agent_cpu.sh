@@ -1,7 +1,4 @@
 #!/bin/bash -l
-
-# Single-node CPU Slurm job for domain-randomized LP PPO.
-
 #SBATCH -J dr_ppo_train
 #SBATCH -N 1
 #SBATCH -n 16

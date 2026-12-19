@@ -17,10 +17,6 @@ import pytest
 from SAiFE_gym.stochastic_processes.arrival_models import LiquidityKernelArrivalModel
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 def _make_state(liquidity_array, current_tick, tick_lower_global,
                 amm_price=100.0, midprice=100.0):
     """Build a context dict for update()."""
@@ -62,7 +58,6 @@ class TestLiquidityKernelArrivalModelStateful:
         N = 5
         model = LiquidityKernelArrivalModel(num_trajectories=N, K=3, seed=42)
 
-        # Perturb state
         liq = np.ones((N, 50)) * 2e6
         state = _make_state(liq, current_tick=np.full(N, 25), tick_lower_global=0)
         model.update(None, None, None, state)
@@ -129,7 +124,7 @@ class TestDirectionalLiquidityEffect:
             [10.0, 10.0],
             [100.0, 100.0],
             [50.0, 50.0],
-            [0.0, 0.0],      # no mispricing
+            [0.0, 0.0],
         ])
         model = LiquidityKernelArrivalModel(
             alpha=alpha, K=5, beta=0.5, liquidity_scale=1e6,
@@ -139,7 +134,6 @@ class TestDirectionalLiquidityEffect:
         num_ticks = 100
         liq = np.zeros((N, num_ticks))
         current_idx = 50
-        # Place liquidity only to the right
         liq[0, current_idx + 1: current_idx + 6] = 2e6
 
         state = _make_state(liq, current_tick=np.array([current_idx]), tick_lower_global=0)
@@ -165,7 +159,6 @@ class TestDirectionalLiquidityEffect:
         num_ticks = 100
         liq = np.zeros((N, num_ticks))
         current_idx = 50
-        # Place liquidity only to the left
         liq[0, current_idx - 5: current_idx] = 2e6
 
         state = _make_state(liq, current_tick=np.array([current_idx]), tick_lower_global=0)
@@ -206,7 +199,7 @@ class TestDirectionalLiquidityEffect:
         K = 10
         alpha = np.array([
             [0.0, 0.0],
-            [0.0, 0.0],       # zero baseline to isolate kernel effect
+            [0.0, 0.0],
             [100.0, 100.0],
             [0.0, 0.0],
         ])
@@ -222,11 +215,9 @@ class TestDirectionalLiquidityEffect:
         num_ticks = 100
         current_idx = 50
 
-        # Near: liquidity at d=1 only (right side for buy)
         liq_near = np.zeros((N, num_ticks))
         liq_near[0, current_idx + 1] = 1e6
 
-        # Far: same amount at d=K only
         liq_far = np.zeros((N, num_ticks))
         liq_far[0, current_idx + K] = 1e6
 
@@ -236,7 +227,6 @@ class TestDirectionalLiquidityEffect:
         model_near.update(None, None, None, state_near)
         model_far.update(None, None, None, state_far)
 
-        # Buy intensity (column 1) should be higher for near case
         assert model_near.current_state[0, 1] > model_far.current_state[0, 1], \
             f"Near ({model_near.current_state[0,1]:.4f}) should exceed far ({model_far.current_state[0,1]:.4f})"
 
@@ -251,15 +241,10 @@ class TestEdgeCases:
 
         num_ticks = 50
         liq = np.ones((N, num_ticks)) * 1e6
-        # Current tick at index 2: only 2 sell-side neighbors in bounds
         state = _make_state(liq, current_tick=np.array([2]), tick_lower_global=0)
         model.update(None, None, None, state)
 
-        # Should not crash, intensities should be valid
         assert np.all(np.isfinite(model.current_state))
-        # Buy side has 10 valid neighbors, sell side has only 2
-        # -> buy intensity should be higher (with no mispricing, alpha_3=0 by default... actually default alpha_3=5)
-        # Let's just check it didn't crash and values are reasonable
         assert np.all(model.current_state >= model.alpha[0])
 
     def test_current_tick_near_right_boundary(self):
@@ -270,7 +255,6 @@ class TestEdgeCases:
 
         num_ticks = 50
         liq = np.ones((N, num_ticks)) * 1e6
-        # Current tick at index num_ticks-3: only 2 buy-side neighbors
         state = _make_state(liq, current_tick=np.array([num_ticks - 3]),
                             tick_lower_global=0)
         model.update(None, None, None, state)
@@ -285,7 +269,7 @@ class TestEdgeCases:
             [10.0, 10.0],
             [100.0, 100.0],
             [50.0, 50.0],
-            [0.0, 0.0],       # no mispricing
+            [0.0, 0.0],
         ])
         model = LiquidityKernelArrivalModel(
             alpha=alpha, K=5, num_trajectories=N, seed=42,
@@ -296,17 +280,16 @@ class TestEdgeCases:
         state = _make_state(liq, current_tick=np.array([25]), tick_lower_global=0)
         model.update(None, None, None, state)
 
-        # Weighted liq is 0, so intensity = max(10, 100 + 0 + 0) = 100
         np.testing.assert_allclose(model.current_state, 100.0)
 
     def test_intensity_floor_prevents_negative(self):
         """Large negative linear part should be clamped to alpha_0."""
         N = 1
         alpha = np.array([
-            [50.0, 50.0],     # high floor
-            [10.0, 10.0],     # low baseline
-            [0.0, 0.0],       # no liquidity effect
-            [100.0, 100.0],   # strong mispricing to drive sell negative
+            [50.0, 50.0],
+            [10.0, 10.0],
+            [0.0, 0.0],
+            [100.0, 100.0],
         ])
         model = LiquidityKernelArrivalModel(
             alpha=alpha, K=3, num_trajectories=N, seed=42,
@@ -314,12 +297,10 @@ class TestEdgeCases:
 
         num_ticks = 50
         liq = np.zeros((N, num_ticks))
-        # S > Z: mispricing = +10 -> sell linear = 10 + 0 - 100*10 = -990
         state = _make_state(liq, current_tick=np.array([25]),
                             tick_lower_global=0, amm_price=90.0, midprice=100.0)
         model.update(None, None, None, state)
 
-        # Sell should be floored at 50
         assert model.current_state[0, 0] == 50.0, \
             f"Sell intensity should be floored at 50, got {model.current_state[0,0]}"
 
@@ -346,14 +327,12 @@ class TestFormulaVerification:
         num_ticks = 20
         liq = np.zeros((N, num_ticks))
         current_idx = 10
-        # Left ticks (sell direction): indices 9, 8, 7
-        liq[0, 9] = 3e6   # d=1
-        liq[0, 8] = 1e6   # d=2
-        liq[0, 7] = 2e6   # d=3
-        # Buy direction: current interval and intervals to the right, indices 10, 11, 12
-        liq[0, 10] = 0.0  # d=0
-        liq[0, 11] = 1e6  # d=1
-        liq[0, 12] = 4e6  # d=2
+        liq[0, 9] = 3e6
+        liq[0, 8] = 1e6
+        liq[0, 7] = 2e6
+        liq[0, 10] = 0.0
+        liq[0, 11] = 1e6
+        liq[0, 12] = 4e6
 
         amm_price = 95.0
         midprice = 100.0
@@ -361,11 +340,10 @@ class TestFormulaVerification:
                             tick_lower_global=0, amm_price=amm_price, midprice=midprice)
         model.update(None, None, None, state)
 
-        # Manual calculation
         w = np.exp(-beta * np.array([0, 1, 2]))
         wl_sell = (w[0] * 3e6 + w[1] * 1e6 + w[2] * 2e6) / liq_scale
         wl_buy = (w[0] * 0.0 + w[1] * 1e6 + w[2] * 4e6) / liq_scale
-        mispricing = midprice - amm_price  # +5
+        mispricing = midprice - amm_price
 
         expected_sell = max(0.0, 100.0 + 50.0 * wl_sell)
         expected_buy = max(0.0, 100.0 + 50.0 * wl_buy + 20.0 * mispricing)
@@ -379,7 +357,7 @@ class TestFormulaVerification:
         alpha = np.array([
             [10.0, 10.0],
             [100.0, 100.0],
-            [0.0, 0.0],       # no kernel effect
+            [0.0, 0.0],
             [20.0, 20.0],
         ])
         model = LiquidityKernelArrivalModel(
@@ -387,16 +365,16 @@ class TestFormulaVerification:
         )
 
         num_ticks = 50
-        liq = np.ones((N, num_ticks)) * 5e6  # liquidity irrelevant
+        liq = np.ones((N, num_ticks)) * 5e6
         amm_price = 95.0
         midprice = 100.0
         state = _make_state(liq, current_tick=np.full(N, 25),
                             tick_lower_global=0, amm_price=amm_price, midprice=midprice)
         model.update(None, None, None, state)
 
-        mispricing = midprice - amm_price  # 5.0
-        expected_sell = max(10.0, 100.0 + 0.0)  # one-sided arb leaves the opposite side at baseline
-        expected_buy = max(10.0, 100.0 + 0.0 + 20.0 * 5.0)   # max(10, 200) = 200
+        mispricing = midprice - amm_price
+        expected_sell = max(10.0, 100.0 + 0.0)
+        expected_buy = max(10.0, 100.0 + 0.0 + 20.0 * 5.0)
 
         np.testing.assert_allclose(model.current_state[:, 0], expected_sell, rtol=1e-10)
         np.testing.assert_allclose(model.current_state[:, 1], expected_buy, rtol=1e-10)
@@ -410,9 +388,9 @@ class TestMultiTrajectory:
         K = 3
         alpha = np.array([
             [0.0, 0.0],
-            [0.0, 0.0],       # zero baseline
+            [0.0, 0.0],
             [100.0, 100.0],
-            [0.0, 0.0],       # no mispricing
+            [0.0, 0.0],
         ])
         model = LiquidityKernelArrivalModel(
             alpha=alpha, beta=0.5, K=K, liquidity_scale=1e6,
@@ -421,20 +399,15 @@ class TestMultiTrajectory:
 
         num_ticks = 50
         liq = np.zeros((N, num_ticks))
-        # Trajectory 0: current at 10, liquidity at 11
         liq[0, 11] = 5e6
-        # Trajectory 1: current at 25, no nearby liquidity
-        # Trajectory 2: current at 40, liquidity at 41
         liq[2, 41] = 5e6
 
         current_ticks = np.array([10, 25, 40])
         state = _make_state(liq, current_ticks, tick_lower_global=0)
         model.update(None, None, None, state)
 
-        # Traj 0 and 2 should have same buy intensity (same liquidity pattern)
         np.testing.assert_allclose(
             model.current_state[0, 1], model.current_state[2, 1], rtol=1e-10)
-        # Traj 1 should have zero buy intensity (no nearby liquidity, zero baseline)
         np.testing.assert_allclose(model.current_state[1, 1], 0.0)
 
     def test_different_liquidity_per_trajectory(self):
@@ -455,16 +428,13 @@ class TestMultiTrajectory:
         num_ticks = 30
         liq = np.zeros((N, num_ticks))
         current_idx = 15
-        # Traj 0: heavy liquidity on right
         liq[0, current_idx + 1: current_idx + 4] = 3e6
-        # Traj 1: light liquidity on right
         liq[1, current_idx + 1: current_idx + 4] = 0.5e6
 
         state = _make_state(liq, current_tick=np.full(N, current_idx),
                             tick_lower_global=0)
         model.update(None, None, None, state)
 
-        # Traj 0 should have higher buy intensity
         assert model.current_state[0, 1] > model.current_state[1, 1]
 
 

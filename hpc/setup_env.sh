@@ -1,5 +1,4 @@
 #!/bin/bash -l
-# Prepare a Python environment for the domain-randomized LP PPO experiment.
 
 set -euo pipefail
 

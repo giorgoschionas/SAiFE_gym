@@ -154,8 +154,6 @@ class TestSpeedControlArbitrageurAgent:
 def test_arbitrageur_boundary_order_sizes_and_speeds(direction, max_ticks):
     env, state = _make_env(num_trajectories=4)
     md = env.model_dynamics
-    # The two trading trajectories have different distances to the boundary.
-    # The other rows are inside the no-arbitrage band or at the outward boundary.
     indices = np.array([md.num_ticks - 1, md.num_ticks // 2, md.num_ticks - 5, md.num_ticks])
     if direction == -1:
         indices = md.num_ticks - indices

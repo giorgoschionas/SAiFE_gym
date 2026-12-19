@@ -21,7 +21,6 @@ def dense_claimable(md):
     ticks = md.tick_lower_global + np.arange(md.num_ticks)
     in_range = (ticks >= state[LP_TICK_LOWER_KEY][:, None]) & (ticks < state[LP_TICK_UPPER_KEY][:, None])
     shares = np.where(pool > 0, state[LP_LIQUIDITY_KEY][:, None] / np.where(pool > 0, pool, 1.0), 0.0)
-    # The original out-of-place product also determines the summation layout.
     shares = shares * in_range
     return tuple(np.maximum((state[key] * shares).sum(axis=1) - state[snapshot], 0.0)
                  for key, snapshot in ((FEES0_KEY, LP_FEE_SNAPSHOT0_KEY),

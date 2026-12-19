@@ -1,7 +1,4 @@
 #!/bin/bash -l
-
-# Aggregate a completed domain-randomized PPO training-seed sweep.
-
 #SBATCH -J dr_ppo_aggregate
 #SBATCH -N 1
 #SBATCH -n 1

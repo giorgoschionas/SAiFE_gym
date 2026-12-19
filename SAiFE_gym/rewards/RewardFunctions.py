@@ -8,13 +8,7 @@ from SAiFE_gym.gym.index_names import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Abstract base class
-# ---------------------------------------------------------------------------
-
 class RewardFunction(metaclass=abc.ABCMeta):
-    # Only a declaration on the concrete reward opts into a partial snapshot.
-    # A subclass may read more fields than its parent.
     previous_state_keys = None
 
     @abc.abstractmethod
@@ -28,10 +22,6 @@ class RewardFunction(metaclass=abc.ABCMeta):
     def reset(self, initial_state: Union[np.ndarray, dict]):
         pass
 
-
-# ---------------------------------------------------------------------------
-# Concrete reward functions
-# ---------------------------------------------------------------------------
 
 class PnL(RewardFunction):
     """Mark-to-market PnL reward: change in LP portfolio value between steps.
@@ -123,9 +113,6 @@ class DenseExponentialUtility(RewardFunction):
                 if self.risk_aversion == 0.0:
                     return pnl_change
 
-                # Factor out the larger exponential: it occurs at the smaller
-                # wealth for a > 0 and the larger wealth for a < 0. The reward
-                # has the sign of the PnL change for BOTH risk profiles.
                 anchor = (
                     np.minimum(current_value, next_value)
                     if self.risk_aversion > 0.0
@@ -134,13 +121,10 @@ class DenseExponentialUtility(RewardFunction):
                 anchor = np.where(pnl_change == 0.0, initial_wealth, anchor)
                 exponent = -self.risk_aversion * (anchor - initial_wealth)
                 absolute_risk = abs(self.risk_aversion)
-                # An infinite scaled gap has the well-defined limit expm1(-inf)=-1.
                 with np.errstate(over="ignore"):
                     scaled_gap = absolute_risk * np.abs(pnl_change)
                 difference = -np.expm1(-scaled_gap)
                 small_gap = scaled_gap <= 1.0
-                # For tiny a, divide by a analytically before taking logs. This
-                # retains the PnL limit even when a * abs(PnL change) underflows.
                 ratio = np.divide(
                     difference, scaled_gap, out=np.ones_like(scaled_gap),
                     where=small_gap & (scaled_gap != 0.0),
@@ -151,8 +135,6 @@ class DenseExponentialUtility(RewardFunction):
                         np.log(np.abs(pnl_change)) + np.log(ratio),
                         np.log(difference) - np.log(absolute_risk),
                     )
-                    # Log space permits finite increments even if the utility
-                    # level itself overflows. An unchanged portfolio returns 0.
                     magnitude = np.exp(exponent + log_gap)
                 return np.sign(pnl_change) * magnitude
         except FloatingPointError as error:
@@ -163,7 +145,6 @@ class DenseExponentialUtility(RewardFunction):
             ) from error
 
     def reset(self, initial_state: Union[np.ndarray, dict]):
-        # The fixed per-trajectory baseline is already carried in each state.
         pass
 
 
@@ -215,5 +196,4 @@ class RunningInventoryPenalty(RewardFunction):
         pass
 
 
-# Cartea-Jaimungal criterion is the same as inventory-adjusted PnL
 CjCriterion = RunningInventoryPenalty

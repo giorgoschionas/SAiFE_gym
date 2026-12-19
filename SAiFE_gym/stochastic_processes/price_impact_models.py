@@ -544,7 +544,6 @@ class LiquidityDepthUniswapV3PriceImpact(PriceImpactModel):
         moving_rows = exec_tick_move > 0
         if np.any(moving_rows):
             moving_fee_indices = fee_indices_matrix[moving_rows]
-            # NumPy gathers before masking, so padded intervals need safe indices.
             moving_fee_indices_safe = np.clip(moving_fee_indices, 0, num_ticks - 1)
             moving_mask = fee_mask[moving_rows]
             moving_traj = exec_traj[moving_rows]
@@ -637,7 +636,6 @@ class LiquidityDepthUniswapV3PriceImpact(PriceImpactModel):
             remaining[rows] = np.maximum(remaining[rows] - spent, 0.0)
             whole_ticks[rows] += counts
 
-            # Only a partially affordable interval needs stochastic rounding.
             partial = counts < valid.sum(axis=1)
             next_capacity = capacities[row_indices, np.minimum(counts, len(offsets) - 1)]
             fractions[rows] = np.where(

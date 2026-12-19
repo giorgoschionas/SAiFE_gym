@@ -66,7 +66,6 @@ def test_rebalance_charges_observed_gas_and_hold_advances_process():
     np.testing.assert_array_equal(obs[GAS_COST_KEY], np.full(3, 5.0))
     reference = deepcopy(gas)
 
-    # First deployment is free, but gas advances for the next action.
     obs, reward, *_ = env.step(actions())
     reference.update(None, None, None)
     np.testing.assert_allclose(reward, 0.0, atol=1e-10)
@@ -94,7 +93,7 @@ def test_negative_gas_never_credits_portfolio():
     env = make_env(gas, n=1)
     env.reset(seed=0)
     obs, *_ = env.step(actions(1))
-    assert gas.current_state[0, 0] < 0.0  # First draw from gas stream seed 4.
+    assert gas.current_state[0, 0] < 0.0
     assert obs[GAS_COST_KEY][0] == 0.0
     obs, reward, *_ = env.step(actions(1))
     np.testing.assert_allclose(reward, 0.0, atol=1e-10)
@@ -180,7 +179,7 @@ def test_gymnasium_observations_and_resets(vector):
         obs, *_ = env.step(action)
         assert env.observation_space.contains(obs)
     if vector:
-        obs, *_ = env.step(action)  # Next-step autoreset.
+        obs, *_ = env.step(action)
     else:
         obs, _ = env.reset()
     np.testing.assert_array_equal(obs[GAS_COST_KEY], np.full((n,) if vector else (), 5.0))
@@ -213,7 +212,6 @@ def test_sb3_ratios_follow_fee_accrual_and_reinvestment(monkeypatch):
     raw = make_env(gas_cost=2.0)
     env = StableBaselinesAMMEnvironment(raw)
     env.reset()
-    # Execute both swap directions after deployment to accrue both fee tokens.
     monkeypatch.setattr(raw.model_dynamics, "get_arrivals", lambda: np.ones((3, 2), dtype=bool))
     obs, *_ = env.step(actions())
     state = raw.state
@@ -225,7 +223,6 @@ def test_sb3_ratios_follow_fee_accrual_and_reinvestment(monkeypatch):
     )
     wealth_before_rebalance = state[PORTFOLIO_VALUE_KEY].copy()
 
-    # No new fees on the next step: rebalancing reinvests the full pending bucket.
     monkeypatch.setattr(raw.model_dynamics, "get_arrivals", lambda: np.zeros((3, 2), dtype=bool))
     obs, *_ = env.step(actions())
     np.testing.assert_allclose(raw.state[PORTFOLIO_VALUE_KEY], wealth_before_rebalance - 2.0)

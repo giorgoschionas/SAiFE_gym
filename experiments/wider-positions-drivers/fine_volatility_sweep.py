@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-# Support direct script execution and imports from the experiment package.
 if __package__:
     from . import periodic_width_sweep as periodic
 else:
@@ -59,7 +58,6 @@ def peak_statistics(batch_means, widths, draws, bootstrap_seed):
     """Axes are batch, ordered market level, increasing half-width."""
     widths = np.asarray(widths)
     n_batches, n_levels, n_widths = batch_means.shape
-    # One draw resamples whole batches jointly across all markets and widths.
     rng = np.random.default_rng(bootstrap_seed)
     counts = rng.multinomial(n_batches, np.full(n_batches, 1 / n_batches), size=draws)
     draw_means = (counts @ batch_means.reshape(n_batches, -1)) / n_batches

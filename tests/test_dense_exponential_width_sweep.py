@@ -81,7 +81,6 @@ def test_real_environment_replay_and_rebalance_accounting(num_trajectories):
 
 
 def test_optimum_uses_expected_utility_not_utility_of_mean_pnl():
-    # Narrower is a fairer-return/risk tradeoff; width 10 is dominated by width 5.
     pnl = np.array([[[20, -10], [20, -10]], [[2, 2], [2, 2]], [[1, 1], [1, 1]]])
     risks = [0.01, 0.2]
     rewards = np.stack([utility(pnl, risk) for risk in risks], axis=1)
@@ -105,7 +104,6 @@ def test_bootstrap_preserves_within_episode_dependence():
 
 
 def test_certainty_equivalent_and_optimum_support_all_risk_profiles():
-    # A fair gamble versus cash: seeking prefers the gamble, averse prefers cash.
     pnl = np.array([[[-10, 10], [-10, 10]], [[0, 0], [0, 0]]], dtype=float)
     risks = [-0.1, 0.0, 0.1]
     rewards = np.stack([utility(pnl, risk) for risk in risks], axis=1)
@@ -134,7 +132,6 @@ def test_certainty_equivalent_approaches_mean_pnl_near_zero_risk(risk):
 @pytest.mark.parametrize("risk", [-1e-320, 1e-320])
 def test_certainty_equivalent_retains_mean_pnl_limit_at_subnormal_risk(risk):
     pnl = np.array([[[20.1234, -10.2345], [1e-6, 2e-6]], [[1.2345, 2.3456], [3.4567, 4.5678]]])
-    # At this risk magnitude, the utility correction is below float64 precision.
     rows, _, _ = summarize(pnl, pnl[:, None], [1, 5], [risk], 100)
     for row, paths in zip(rows, pnl):
         assert row["certainty_equivalent_pnl"] == pytest.approx(paths.mean(), abs=1e-12)
@@ -152,8 +149,6 @@ def test_ce_bootstrap_stays_finite_when_extreme_episode_is_not_resampled(risk):
     for row, bound in zip(rows, [1000, 900]):
         expected_ce = -np.log(np.cosh(risk * bound)) / risk
         assert row["certainty_equivalent_pnl"] == pytest.approx(expected_ce)
-        # The bootstrap includes draws containing only either episode, whose
-        # deterministic certainty equivalents equal that episode's PnL.
         assert row["ce_ci_low"] == pytest.approx(-bound)
         assert row["ce_ci_high"] == pytest.approx(bound)
 

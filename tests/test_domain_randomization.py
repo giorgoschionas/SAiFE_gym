@@ -255,8 +255,6 @@ def test_batched_reset_applies_trajectory_parameters_for_whole_episode():
     np.testing.assert_array_equal(obs[GAS_COST_KEY], np.zeros(env.num_trajectories))
     np.testing.assert_array_equal(info["domain_parameters"]["sigma"], params.sigma)
 
-    # Batched randomization does not turn scalar configuration attributes into
-    # arrays or overwrite their nominal constructor values.
     assert env.model_dynamics.midprice_model.volatility == 2.0
     np.testing.assert_array_equal(
         env.model_dynamics.arrival_model.alpha[1],
@@ -565,7 +563,6 @@ def test_default_domain_stream_separation_survives_ppo_reseeding(seed, num_domai
     )
     snapshots = []
 
-    # Check PPO construction first, then replay and replace its environment seed.
     for index, current_seed in enumerate([seed, seed, seed + 1]):
         if index:
             model.set_random_seed(current_seed)

@@ -146,7 +146,6 @@ def test_small_increment_is_finite_even_when_utility_level_overflows(risk_aversi
     assert np.isfinite(actual).all()
     assert np.sign(actual[0]) == np.sign(risk_aversion)
     assert actual[1] == 0
-    # exp(710) is outside float64, but this increment is approximately exp(710)*1e-6.
     np.testing.assert_allclose(np.log(abs(actual[0])), 710 + np.log(1e-6) - 0.5e-6)
 
 
@@ -213,12 +212,10 @@ def test_environment_fees_price_moves_rebalancing_and_reset(monkeypatch, num_tra
     deploy = np.tile([-5, 5, -1], (num_trajectories, 1))
     hold = np.tile([-5, 5, 1], (num_trajectories, 1))
 
-    # Initial deployment preserves wealth. It does not reset the cash benchmark.
     state, rewards, _, _, _ = env.step(deploy)
     np.testing.assert_allclose(rewards, 0, atol=1e-12)
     total = rewards.copy()
 
-    # A matched sell/buy accrues fees while returning to the starting pool tick.
     monkeypatch.setattr(arrivals, "get_arrivals", lambda: np.ones((num_trajectories, 2), dtype=bool))
     state, rewards, _, _, _ = env.step(hold)
     assert np.all(state[LP_UNCLAIMED_FEES0_KEY] > 0)
@@ -226,7 +223,6 @@ def test_environment_fees_price_moves_rebalancing_and_reset(monkeypatch, num_tra
     assert np.all(rewards > 0)
     total += rewards
 
-    # Without trades, existing token0 fees also gain value as the market rises.
     monkeypatch.setattr(arrivals, "get_arrivals", lambda: np.zeros((num_trajectories, 2), dtype=bool))
     before = {key: value.copy() for key, value in state.items()}
     midprice.drift = 4.0
@@ -237,7 +233,6 @@ def test_environment_fees_price_moves_rebalancing_and_reset(monkeypatch, num_tra
     assert np.all(rewards > 0)
     total += rewards
 
-    # Reinvesting fees is not new income; with no market move, only gas is paid.
     midprice.drift = 0.0
     before_value = state[PORTFOLIO_VALUE_KEY].copy()
     state, rewards, terminated, _, _ = env.step(deploy)
@@ -252,7 +247,6 @@ def test_environment_fees_price_moves_rebalancing_and_reset(monkeypatch, num_tra
         rtol=1e-11, atol=1e-14,
     )
 
-    # A new episode starts in cash and earns no reward merely from price changes.
     env.reset(seed=42)
     midprice.drift = 4.0
     state, rewards, _, _, _ = env.step(hold)

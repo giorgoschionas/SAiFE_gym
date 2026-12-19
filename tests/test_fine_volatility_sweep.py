@@ -13,9 +13,6 @@ sweep = import_module("experiments.wider-positions-drivers.fine_volatility_sweep
 
 
 def test_peak_frequency_resamples_one_batch_selection_for_every_cell():
-    # Choosing batch A twice gives peaks [10, 11, 12], B twice [11, 12, 12].
-    # A+B ties the first two widths in market 1 and the last two in market 2.
-    # Narrower wins both exact ties, so A+B also has strict peaks [10, 11, 12].
     means = np.array([[[2, 0, 0], [0, 2, 0], [0, 0, 2]],
                       [[0, 2, 0], [0, 0, 2], [0, 0, 2]]])
     pooled, observed, bootstrap = sweep.peak_statistics(means, [10, 11, 12], 500, 43)

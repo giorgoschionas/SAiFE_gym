@@ -1,9 +1,7 @@
-# Local environment configuration (only sanitized templates belong in Git)
 .env
 .env.*
 !.env.example
 
-# Virtual environments
 .venv
 env/
 venv/
@@ -11,10 +9,8 @@ ENV/
 env.bak/
 venv.bak/
 
-# Update notebooks manually, if necessary
 TMP_NOTEBOOKS
 
-# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
@@ -25,7 +21,6 @@ docs/
 .claude/settings.local.json
 .trees/
 
-# Generated artifacts (plots, experiment outputs)
 figures/
 experiments/results/
 notebooks/results/
@@ -33,7 +28,6 @@ logs/
 best_models/
 models/
 
-# Model checkpoints and normalization statistics
 *.pt
 *.pth
 *.pkl

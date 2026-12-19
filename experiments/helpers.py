@@ -31,10 +31,6 @@ from SAiFE_gym.stochastic_processes.midprice_models import BrownianMotionMidpric
 from SAiFE_gym.stochastic_processes.gas_cost_models import GasCostModel
 
 
-# ---------------------------------------------------------------------------
-# Default experiment parameters
-# ---------------------------------------------------------------------------
-
 TERMINAL_TIME = 1.0
 N_STEPS = 200
 INITIAL_PRICE = 100.0
@@ -45,16 +41,10 @@ LIQUIDITY_SCALE = 1e6
 INITIAL_WEALTH = 1e6
 SEED = 42
 
-# Arrival model coefficients (α shape: (4, 2) for [sell, buy])
-#   α₀ = minimum floor, α₁ = baseline, α₂ = liquidity coeff, α₃ = arbitrage (toxicity)
 ALPHA0 = np.array([10.0,  10.0])
 ALPHA1 = np.array([100.0, 100.0])
-ALPHA2 = np.array([0.0,   0.0])   # no liquidity-dependent component by default
+ALPHA2 = np.array([0.0,   0.0])
 
-
-# ---------------------------------------------------------------------------
-# Environment factory
-# ---------------------------------------------------------------------------
 
 def get_amm_env(
     num_trajectories: int = 1,
@@ -147,10 +137,6 @@ def get_amm_env(
     )
 
 
-# ---------------------------------------------------------------------------
-# SB3 wrapping
-# ---------------------------------------------------------------------------
-
 def wrap_env(env: AMMEnvironment, normalise_obs: bool = True) -> VecMonitor:
     """Wrap AMMEnvironment for SB3 training.
 
@@ -172,10 +158,6 @@ def wrap_env(env: AMMEnvironment, normalise_obs: bool = True) -> VecMonitor:
         vec = VecNormalize(vec, norm_obs=True, norm_reward=False, clip_obs=10.0)
     return vec
 
-
-# ---------------------------------------------------------------------------
-# PPO setup
-# ---------------------------------------------------------------------------
 
 def _validate_separate_eval_env(env: AMMEnvironment, eval_env: AMMEnvironment):
     """Reject shared simulator components before evaluation can mutate them."""
@@ -275,7 +257,7 @@ def get_ppo_learner_and_callback(
         raise ValueError("Training and evaluation SB3 observation/action spaces must match.")
     eval_env.reset(seed=eval_seed)
     if isinstance(eval_vec, VecNormalize):
-        eval_vec.training = False  # EvalCallback syncs copies of training statistics
+        eval_vec.training = False
         eval_vec.norm_reward = False
 
     tau = tau if tau is not None else env.model_dynamics.tau
@@ -292,7 +274,7 @@ def get_ppo_learner_and_callback(
         tensorboard_log=os.path.join(tensorboard_base_logdir, experiment_str) if tensorboard_base_logdir else None,
         learning_rate=learning_rate,
         n_epochs=10,
-        batch_size=max(64, rollout_size // 16),   # 16 mini-batches per epoch
+        batch_size=max(64, rollout_size // 16),
         normalize_advantage=True,
         n_steps=env.n_steps,
         gae_lambda=0.95,
@@ -304,7 +286,7 @@ def get_ppo_learner_and_callback(
         best_model_save_path=os.path.join(best_model_path, experiment_str),
         log_path=eval_log_path,
         deterministic=True,
-        eval_freq=env.n_steps * 10,  # callbacks count batch steps, not transitions
+        eval_freq=env.n_steps * 10,
     )
     model = PPO(**ppo_params)
     callback = EvalCallback(**callback_params)
@@ -334,10 +316,6 @@ def get_experiment_string(
         s += f"__swapfee_{swap_fee_rate}"
     return s
 
-
-# ---------------------------------------------------------------------------
-# Episode evaluation
-# ---------------------------------------------------------------------------
 
 def run_episode(
     env: AMMEnvironment,
@@ -404,9 +382,8 @@ def compare_rl_vs_uniform(
     uniform_agent = UniformAllocationAgent(env)
     flatten = sb3_env._flatten_obs
 
-    # Build RL obs transform: flatten → normalize (if VecNormalize stats available)
     if vec_normalize is not None:
-        vec_normalize.training = False  # don't update running stats during eval
+        vec_normalize.training = False
         rl_obs_transform = lambda obs: vec_normalize.normalize_obs(flatten(obs))
     else:
         rl_obs_transform = flatten
@@ -432,10 +409,6 @@ def compare_rl_vs_uniform(
     return results
 
 
-# ---------------------------------------------------------------------------
-# Plotting
-# ---------------------------------------------------------------------------
-
 AGENT_COLORS = {"rl": "#2ca02c", "uniform": "#1f77b4"}
 AGENT_LABELS = {"rl": "PPO (RL)", "uniform": "Uniform"}
 
@@ -451,7 +424,6 @@ def plot_wealth_distributions(
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     fig.suptitle(title, fontsize=13)
 
-    # Left: box plot
     ax = axes[0]
     data = [results[k]["final_wealths"] - INITIAL_WEALTH for k in ("rl", "uniform")]
     labels = [AGENT_LABELS[k] for k in ("rl", "uniform")]
@@ -465,7 +437,6 @@ def plot_wealth_distributions(
     ax.grid(True, alpha=0.3)
     ax.legend(fontsize=8)
 
-    # Right: mean ± std bar chart
     ax = axes[1]
     keys = ("rl", "uniform")
     x = np.arange(len(keys))
@@ -554,8 +525,8 @@ def plot_convergence_curve(
                                  drawn as a dashed reference line.
     """
     data = np.load(os.path.join(log_path, "evaluations.npz"))
-    timesteps = data["timesteps"]               # (n_checkpoints,)
-    results   = data["results"]                 # (n_checkpoints, n_eval_episodes)
+    timesteps = data["timesteps"]
+    results   = data["results"]
     mean_rewards = results.mean(axis=1)
     std_rewards  = results.std(axis=1)
 
@@ -640,7 +611,7 @@ def create_policy_behavior_plot(
     norm_obs = vec_normalize.normalize_obs(raw_obs)
     vec_normalize.training = old_training
 
-    rl_actions, _ = model.predict(norm_obs, deterministic=True)  # (n_points, 2)
+    rl_actions, _ = model.predict(norm_obs, deterministic=True)
     rl_lower, rl_upper = rl_actions[:, 0], rl_actions[:, 1]
 
     fig, (ax_lo, ax_hi) = plt.subplots(1, 2, figsize=(12, 5))
@@ -717,8 +688,8 @@ def create_time_behavior_plot(
     norm_obs = vec_normalize.normalize_obs(raw_obs)
     vec_normalize.training = old_training
 
-    rl_actions, _ = model.predict(norm_obs, deterministic=True)       # (n_total, 2)
-    rl_actions = rl_actions.reshape(n_levels, n_time_points, 2)       # (levels, time, 2)
+    rl_actions, _ = model.predict(norm_obs, deterministic=True)
+    rl_actions = rl_actions.reshape(n_levels, n_time_points, 2)
 
     level_colors = plt.cm.RdYlGn(np.linspace(0.15, 0.85, n_levels))
     fig, (ax_lo, ax_hi) = plt.subplots(1, 2, figsize=(13, 5))

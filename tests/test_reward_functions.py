@@ -74,7 +74,6 @@ def make_state(num_traj=1, price=100.0, lp_liquidity=1e6, lp_lower_tick=None,
         INITIAL_WEALTH_KEY: np.full(num_traj, initial_wealth, dtype=np.float64),
     }
 
-    # Inline the V3 derivations needed by reward functions.
     sqrt_p = state[POOL_SQRT_PRICE_KEY]
     sqrt_p_lower = np.sqrt(EXPONENTIAL_VALUE ** state[LP_TICK_LOWER_KEY].astype(np.float64))
     sqrt_p_upper = np.sqrt(EXPONENTIAL_VALUE ** state[LP_TICK_UPPER_KEY].astype(np.float64))
@@ -98,10 +97,6 @@ def make_state(num_traj=1, price=100.0, lp_liquidity=1e6, lp_lower_tick=None,
 
     return state
 
-
-# =====================================================================
-# PnL tests
-# =====================================================================
 
 class TestPnLZeroReward:
     def test_zero_reward_no_price_change(self):
@@ -196,17 +191,12 @@ class TestPnLHoldStepRewardsFees:
         arrivals_none = np.array([[0, 0]], dtype=np.int64)
         arrivals_both = np.array([[1, 1]], dtype=np.int64)
 
-        # Deploy a position (rebalance; hold_flag is the 3rd column).
         _step_model(model, arrivals_none, rebalance_action)
 
         state_before = {k: v.copy() for k, v in model.state.items()}
 
-        # Hold step with both a sell and a buy arrival: the external asset price is
-        # pinned (volatility=0) and a matched sell/buy pair keeps the pool close to
-        # its starting sqrt-price, so any reward comes from fee accrual.
         _step_model(model, arrivals_both, hold_action)
 
-        # Position liquidity must not have changed on a hold step.
         assert np.array_equal(
             state_before[LP_LIQUIDITY_KEY], model.state[LP_LIQUIDITY_KEY]
         )
@@ -219,10 +209,7 @@ class TestPnLHoldStepRewardsFees:
             + model.state[LP_UNCLAIMED_FEES1_KEY][0]
         )
         assert unclaimed_value > 0, "test needs fees to actually accrue this step"
-        # Reward captures fee accrual (dominant term) even without a rebalance.
         assert reward > 0
-        # The fee surfacing is the leading contribution — tolerate a small pos_value
-        # drift from the two swaps but require the same order of magnitude.
         assert abs(reward - unclaimed_value) < 0.5 * unclaimed_value
 
 
@@ -234,12 +221,9 @@ class TestPnLVectorized:
 
         state_before = make_state(num_traj=3, price=100.0, lp_liquidity=1e6,
                                   lp_lower_tick=lp_lower, lp_upper_tick=lp_upper)
-        # Build state_after from scratch with per-trajectory prices so the
-        # derived PORTFOLIO_VALUE_KEY reflects each trajectory's price.
         prices_after = np.array([101.0, 100.0, 99.0])
         state_after = make_state(num_traj=3, price=100.0, lp_liquidity=1e6,
                                  lp_lower_tick=lp_lower, lp_upper_tick=lp_upper)
-        # Override per-trajectory price-dependent quantities and recompute pos_value.
         state_after[ASSET_PRICE_KEY] = prices_after
         state_after[POOL_SQRT_PRICE_KEY] = np.sqrt(prices_after)
         sqrt_p = state_after[POOL_SQRT_PRICE_KEY]
@@ -257,10 +241,6 @@ class TestPnLVectorized:
         assert np.isclose(reward[1], 0.0, atol=1e-10)
         assert reward[2] < 0
 
-
-# =====================================================================
-# ExponentialUtility tests
-# =====================================================================
 
 class TestExponentialUtility:
     """Terminal CARA utility on portfolio value."""
@@ -295,7 +275,6 @@ class TestExponentialUtility:
         r_high = rf.calculate(state_high, None, state_high, is_terminal_step=True)[0]
         r_low = rf.calculate(state_low, None, state_low, is_terminal_step=True)[0]
 
-        # Concavity: u(mid) > (u(high) + u(low)) / 2
         assert r_mid > (r_high + r_low) / 2
 
     def test_higher_wealth_less_negative(self):
@@ -308,7 +287,6 @@ class TestExponentialUtility:
         r_low = rf.calculate(state_low, None, state_low, is_terminal_step=True)
         r_high = rf.calculate(state_high, None, state_high, is_terminal_step=True)
 
-        # -exp(-a * W): higher W → less negative
         assert r_high[0] > r_low[0]
 
     def test_vectorized(self):
@@ -319,10 +297,6 @@ class TestExponentialUtility:
         assert reward.shape == (3,)
         assert np.all(reward < 0)
 
-
-# =====================================================================
-# RunningInventoryPenalty tests
-# =====================================================================
 
 class TestRunningInventoryPenalty:
     """PnL with running inventory (token0 exposure) penalty."""
@@ -347,7 +321,6 @@ class TestRunningInventoryPenalty:
     def test_penalty_reduces_reward(self):
         """Non-zero per-step aversion should reduce reward vs plain PnL."""
         tick = int(np.floor(np.log(100.0) / np.log(EXPONENTIAL_VALUE)))
-        # Wide range so price 100.1 stays well within [tick-500, tick+500]
         lp_lower, lp_upper = tick - 500, tick + 500
 
         pnl_fn = PnL()
@@ -379,9 +352,7 @@ class TestRunningInventoryPenalty:
         r_terminal = rip_fn.calculate(state_before, None, state_after,
                                        is_terminal_step=True)
 
-        # Non-terminal: only PnL (which is ~0 since same price), no terminal penalty
         assert np.isclose(r_non_terminal[0], 0.0, atol=1e-10)
-        # Terminal: PnL (~0) minus terminal penalty (negative)
         assert r_terminal[0] < r_non_terminal[0]
 
     def test_no_penalty_when_no_position(self):
@@ -395,7 +366,6 @@ class TestRunningInventoryPenalty:
         state_after = make_state(price=100.0, lp_liquidity=0.0, time=0.005)
 
         r = rip_fn.calculate(state_before, None, state_after, is_terminal_step=True)
-        # PnL is 0 (both states have initial_wealth), inventory is 0 → penalty is 0
         assert np.isclose(r[0], 0.0, atol=1e-10)
 
     def test_vectorized(self):
@@ -405,15 +375,12 @@ class TestRunningInventoryPenalty:
 
         rip_fn = RunningInventoryPenalty(per_step_inventory_aversion=100.0)
 
-        # Both before & after have same liquidity per trajectory (no PnL from liq change)
         state_before = make_state(num_traj=2, price=100.0, lp_liquidity=1e6,
                                   lp_lower_tick=lp_lower, lp_upper_tick=lp_upper,
                                   time=0.0)
         state_after = make_state(num_traj=2, price=100.0, lp_liquidity=1e6,
                                  lp_lower_tick=lp_lower, lp_upper_tick=lp_upper,
                                  time=0.005)
-        # Give trajectory 1 higher liquidity in BOTH states → same PnL but more penalty.
-        # Need to also recompute LP_TOKEN0_AMOUNT_KEY for the overridden trajectory.
         for state in (state_before, state_after):
             state[LP_LIQUIDITY_KEY][1] = 1e7
             sqrt_p = state[POOL_SQRT_PRICE_KEY][1]
@@ -423,7 +390,6 @@ class TestRunningInventoryPenalty:
 
         r = rip_fn.calculate(state_before, None, state_after)
         assert r.shape == (2,)
-        # Trajectory 1 has more inventory → bigger penalty → lower reward
         assert r[1] < r[0]
 
 
@@ -431,10 +397,6 @@ class TestCjCriterionAlias:
     def test_alias(self):
         assert CjCriterion is RunningInventoryPenalty
 
-
-# =====================================================================
-# Helpers for integration tests using ModelDynamics
-# =====================================================================
 
 def _create_test_model(num_trajectories=1, gas_cost=0.0):
     midprice_model = BrownianMotionMidpriceModel(

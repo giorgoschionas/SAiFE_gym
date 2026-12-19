@@ -1,7 +1,4 @@
 #!/bin/bash -l
-
-# Slurm smoke-test job for experiments/domain_randomization_rl/train_domain_randomization_lp_agent.py.
-
 #SBATCH -J dr_ppo_smoke
 #SBATCH -N 1
 #SBATCH -n 2

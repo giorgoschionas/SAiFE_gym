@@ -32,7 +32,6 @@ class StatefulPnL(PnL):
 
 @pytest.fixture
 def make_env(monkeypatch):
-    # Retain the real simulator and stochastic models with smaller test arrays.
     monkeypatch.setattr(helpers, "NUM_TICKS", 1024)
 
     def factory(num_trajectories=2, n_steps=64, **kwargs):

@@ -23,7 +23,6 @@ VOLATILITY_LEVELS = (0.030, 0.035, 0.040, 0.045, 0.050)
 LIQUIDITY_LEVELS = (50_000, 40_000, 30_000, 20_000, 10_000)
 LIQUIDITY_WIDTHS = (5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 85, 100, 125, 150)
 PATH_FIELDS = ("sigma", "background_liquidity", "half_width_ticks", "episode_seed", "path", "pnl")
-# The environment uses the episode seed and offsets through +4 for its component RNGs.
 BATCH_SEED_STRIDE = 10
 
 
@@ -84,7 +83,6 @@ def objective(row):
 def ranked_grid(rows):
     ordered = []
     for _, curve in curves(rows):
-        # The first maximum on the ordered grid breaks exact ties toward narrower ranges.
         best = max(curve, key=objective)
         for row in curve:
             row["peak"] = ""
@@ -185,7 +183,6 @@ def cara_scores(pnl, rewards, widths, risks):
 
     episodes, paths = pnl.shape[1:]
     if episodes * paths == 1:
-        # A single observed payoff has the same empirical CE at every risk.
         return [grid_row("risk-aversion", a, width, 1, value, value)
                 for width, value in zip(widths, pnl[:, 0, 0]) for a in risks]
     scores, _, _ = summarize(pnl, rewards, widths, risks)
@@ -200,8 +197,6 @@ def simulate(driver, config, levels, widths, workers, directory):
         sys.path.insert(0, str(REPO))
     from experiments.sweep_dense_exponential_width import run_episode
 
-    # A preference changes the score of an existing payoff distribution.
-    # Only the two market drivers require a fresh rollout per level.
     is_risk = driver == "risk-aversion"
     markets = [None] if is_risk else levels
     risks = levels if is_risk else [0.0]
@@ -209,7 +204,6 @@ def simulate(driver, config, levels, widths, workers, directory):
     jobs = list(product(widths, range(episodes)))
     job_widths, episode_ids = zip(*jobs)
     seed_stride = config.get("evaluation_seed_stride", BATCH_SEED_STRIDE)
-    # run_episode adds its episode argument to the evaluation seed.
     seed_offsets = [episode * seed_stride for episode in episode_ids]
     rows = []
     executor = ProcessPoolExecutor(workers) if workers > 1 else nullcontext()

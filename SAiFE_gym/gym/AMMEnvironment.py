@@ -61,7 +61,6 @@ class AMMEnvironment(gymnasium.Env):
         self.background_liquidity = validate_background_liquidity(background_liquidity)
         self._step_size = self.terminal_time / self.n_steps
 
-        # Create model dynamics if not provided
         self.model_dynamics = model_dynamics or UniswapV3ModelDynamics(
             midprice_model=BrownianMotionMidpriceModel(
                 step_size=self._step_size, num_trajectories=num_trajectories, seed=seed
@@ -75,11 +74,8 @@ class AMMEnvironment(gymnasium.Env):
 
         validate_gas_cost_model(self.model_dynamics, num_trajectories, self._step_size)
 
-        # Create reward function (default to PnL which works with both array and dict states)
         self.reward_function = reward_function if reward_function else PnL()
 
-        # Define observation and low-level command action spaces.
-        # Use SAiFE_gym.wrappers for canonical discrete LP decision spaces.
         self.single_observation_space = self._create_single_observation_space()
         self.observation_space = batch_space(
             self.single_observation_space, self.num_trajectories
@@ -88,11 +84,9 @@ class AMMEnvironment(gymnasium.Env):
         self.single_action_space = self.action_space
         self.batched_action_space = batch_space(self.action_space, self.num_trajectories)
 
-        # Initialize state based on model dynamics type
         self._initial_state = self._initial_v3_state()
         self.model_dynamics.state = {k: v.copy() for k, v in self._initial_state.items()}
 
-        # Initialize random number generator
         if seed is not None:
             self.seed(seed)
         self.rng = np.random.default_rng(seed)
@@ -105,8 +99,6 @@ class AMMEnvironment(gymnasium.Env):
                 low=-np.inf, high=np.inf, shape=(6,), dtype=np.float64
             )
 
-        # Elapsed time is unbounded here: repeated additions can exceed the
-        # nominal horizon by roundoff. Termination still uses the trading horizon.
         scalar_keys = (
             POOL_SQRT_PRICE_KEY, LP_LIQUIDITY_KEY,
             LP_COLLECTED_FEES0_KEY, LP_COLLECTED_FEES1_KEY,
@@ -159,7 +151,6 @@ class AMMEnvironment(gymnasium.Env):
     def seed(self, seed: int = None):
         """Set random seed for the environment."""
         self.rng = np.random.default_rng(seed)
-        # Seed stochastic processes via model dynamics
         if self.model_dynamics:
             self.model_dynamics.rng = np.random.default_rng(
                 seed + 3 if seed is not None else None
@@ -197,10 +188,8 @@ class AMMEnvironment(gymnasium.Env):
             self.num_trajectories,
         )
 
-        # Reset reward function
         self.reward_function.reset(self.model_dynamics.state)
 
-        # Recompute derived obs from fresh state
         self._compute_derived_obs()
 
         return self.model_dynamics.state, {}
@@ -235,16 +224,12 @@ class AMMEnvironment(gymnasium.Env):
         keys = vars(type(self.reward_function)).get("previous_state_keys")
         current_state = {key: state[key].copy() for key in (state if keys is None else keys)}
 
-        # Update state
         next_state = self._update_state(action)
 
-        # Calculate termination
         terminated = self._get_terminated()
         truncated = np.zeros(self.num_trajectories, dtype=bool)
 
-        # Calculate rewards
         rewards = self.reward_function.calculate(current_state, action, next_state, terminated[0])
-        # Calculate post-step info dict
         info = self._calculate_infos(next_state, action, rewards)
         return next_state, rewards, terminated, truncated, info
 
@@ -254,17 +239,13 @@ class AMMEnvironment(gymnasium.Env):
                             after_market_update=after_market_update)
 
     def _update_state(self, action: np.ndarray):
-        # Step 1: Get arrivals from current model state (intensity at t)
         arrivals = self.model_dynamics.get_arrivals()
 
-        # Step 2: Update pool state (rebalance + swaps + time advance)
         self.model_dynamics.update_state(arrivals, action)
 
-        # Step 3: Advance all stochastic processes
         self._update_market_state(arrivals, action)
         self.model_dynamics.state[TIME_KEY] += self.step_size
 
-        # Step 4: Update derived observation features
         if (type(self)._update_market_state is AMMEnvironment._update_market_state
                 and type(self)._compute_derived_obs is AMMEnvironment._compute_derived_obs):
             self._compute_derived_obs(after_market_update=True)
