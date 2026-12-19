@@ -28,22 +28,16 @@ class RandomAgent(Agent):
         self.rng = np.random.default_rng(seed)
 
     def get_action(self, state: dict) -> np.ndarray:
-        # Sample two points uniformly from [-tau, tau] for each trajectory
-        # Shape: (num_trajectories, 2)
         samples = self.rng.uniform(-self.tau, self.tau, size=(self.num_trajectories, 2))
 
-        # Sort along axis=1 so that [:, 0] < [:, 1]
         actions = np.sort(samples, axis=1)
 
-        # Clip to valid action space bounds: lower ∈ [-tau, tau-1], upper ∈ [-tau+1, tau]
         actions[:, 0] = np.clip(actions[:, 0], -self.tau, self.tau - 1)
         actions[:, 1] = np.clip(actions[:, 1], -self.tau + 1, self.tau)
 
-        # Ensure minimum width of 1 tick (lower < upper)
         too_close = actions[:, 1] <= actions[:, 0]
         actions[too_close, 1] = actions[too_close, 0] + 1
 
-        # Append hold_flag = -1.0 (always rebalance)
         hold_col = np.full((self.num_trajectories, 1), -1.0, dtype=np.float32)
         return np.concatenate([actions.astype(np.float32), hold_col], axis=1)
 
@@ -173,7 +167,7 @@ class ArrivalRebalanceAgent(Agent):
 
         if is_episode_start:
             self.arrival_count = np.zeros(n, dtype=np.int64)
-            rebalance = np.ones(n, dtype=bool)  # initial deploy
+            rebalance = np.ones(n, dtype=bool)
         else:
             new_arrivals = self.env.model_dynamics.last_arrivals.sum(axis=1).astype(np.int64)
             self.arrival_count += new_arrivals
@@ -319,7 +313,6 @@ class ArbitrageurAgent(Agent):
         else:
             raise ValueError("direction must be -1 for sell or 1 for buy")
 
-        # NumPy gathers before masking, so padded intervals need safe indices.
         interval_indices_safe = np.clip(interval_indices, 0, md.num_ticks - 1)
         liquidity = state[POOL_LIQUIDITY_ARRAY_KEY][traj[:, None], interval_indices_safe]
         if direction == 1:

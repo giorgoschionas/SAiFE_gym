@@ -280,7 +280,7 @@ def test_resume_recovers_only_missing_episodes_and_rejects_changed_grid(run_dir,
     resumed = evaluation.read_episode_checkpoint(manifest["jobs"][0])
     assert len(resumed) == 2
     assert evaluation.main(argv + ["--resume"]) == 0
-    assert resumed_calls == [calls[1]]  # Completed jobs never simulate again.
+    assert resumed_calls == [calls[1]]
     with pytest.raises(ValueError, match="same policies, grid"):
         evaluation.main(argv + ["--arrival-rate-values", "800", "--resume"])
 

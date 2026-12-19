@@ -39,8 +39,6 @@ from SAiFE_gym.gym.index_names import (
 
 DEFAULT_BACKGROUND_LIQUIDITY = 100_000.0
 
-# These built-in processes leave LP positions, pool liquidity and both fee
-# grids untouched. Custom processes can write to the state they receive.
 _FEE_PRESERVING_PROCESSES = (
     BrownianMotionMidpriceModel, GeometricBrownianMotionMidpriceModel,
     OrnsteinUhlenbeckMidpriceModel, LiquidityKernelArrivalModel,

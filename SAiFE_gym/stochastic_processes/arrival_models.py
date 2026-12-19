@@ -85,7 +85,6 @@ class PoissonArrivalModel(ArrivalModel):
         assert self.intensity.shape == (2,), f"intensity must contain two entries, got {self.intensity.shape}"
         assert np.all(self.intensity >= 0), "intensity must be non-negative"
 
-        # Internal state is just the constant intensity (for interface consistency)
         self.current_state = np.ones((num_trajectories, 2)) * self.intensity
 
         super().__init__(
@@ -163,10 +162,10 @@ class PoissonLinearArrivalModel(ArrivalModel):
     ):
         if alpha is None:
             alpha = np.array([
-                [10.0, 10.0],    # α₀: minimum intensity floor
-                [100.0, 100.0], # α₁: baseline intensity
-                [50.0, 50.0],   # α₂: liquidity coefficient
-                [5.0, 5.0],     # α₃: arbitrage coefficient
+                [10.0, 10.0],
+                [100.0, 100.0],
+                [50.0, 50.0],
+                [5.0, 5.0],
             ])
 
         self.alpha = np.atleast_2d(alpha)
@@ -176,7 +175,6 @@ class PoissonLinearArrivalModel(ArrivalModel):
         assert np.all(self.alpha[0] >= 0), "α₀ (floor) must be non-negative"
         assert liquidity_scale > 0, f"liquidity_scale must be positive, got {liquidity_scale}"
 
-        # INTERNAL STATE: Initialize intensity to baseline (α₁)
         self.current_state = np.ones((num_trajectories, 2)) * self.alpha[1]
 
         super().__init__(
@@ -184,7 +182,7 @@ class PoissonLinearArrivalModel(ArrivalModel):
             max_value=np.array([[1, 1]]) * self._get_max_intensity(),
             step_size=step_size,
             terminal_time=0.0,
-            initial_state=self.alpha[1].reshape(1, 2),  # baseline as initial
+            initial_state=self.alpha[1].reshape(1, 2),
             num_trajectories=num_trajectories,
             seed=seed,
         )
@@ -216,28 +214,19 @@ class PoissonLinearArrivalModel(ArrivalModel):
         if state is None:
             return self.current_state
 
-        # Extract and normalize liquidity
-        L = np.atleast_1d(state['active_liquidity']).astype(float) / self.liquidity_scale  # (N,)
-        Z = np.atleast_1d(state['amm_price']).astype(float)                                 # (N,) - AMM price
-        S = np.atleast_1d(state['midprice']).astype(float)                                  # (N,) - external midprice
+        L = np.atleast_1d(state['active_liquidity']).astype(float) / self.liquidity_scale
+        Z = np.atleast_1d(state['amm_price']).astype(float)
+        S = np.atleast_1d(state['midprice']).astype(float)
 
-        # Compute mispricing term (S - Z)
-        # When S > Z (AMM underpriced): positive → increases BUY, decreases SELL
-        # When S < Z (AMM overpriced): negative → increases SELL, decreases BUY
-        mispricing = (S - Z)[:, None]  # (N, 1)
-        L_expanded = L[:, None]         # (N, 1)
+        mispricing = (S - Z)[:, None]
+        L_expanded = L[:, None]
 
-        # Sign multiplier: [-1, +1] for [sell, buy]
-        # SELL: -a3*(S-Z) -> when S>Z, reduces sell intensity
-        # BUY:  +a3*(S-Z) -> when S>Z, increases buy intensity
         sign_multiplier = np.array([-1.0, 1.0])
 
-        # Compute linear part: a1 + a2*L +/- a3*(S-Z)
         linear_part = (self.episode_baseline_intensity + self.alpha[2] * L_expanded
-                       + self.alpha[3] * sign_multiplier * mispricing)  # (N, 2)
+                       + self.alpha[3] * sign_multiplier * mispricing)
 
-        # Apply floor at minimum intensity
-        self.current_state = np.maximum(self.alpha[0], linear_part)  # (N, 2)
+        self.current_state = np.maximum(self.alpha[0], linear_part)
 
         return self.current_state
 
@@ -308,10 +297,10 @@ class LiquidityKernelArrivalModel(ArrivalModel):
     ):
         if alpha is None:
             alpha = np.array([
-                [10.0, 10.0],    # alpha_0: minimum intensity floor
-                [100.0, 100.0],  # alpha_1: baseline intensity
-                [50.0, 50.0],    # alpha_2: directional liquidity kernel coefficient
-                [5.0, 5.0],      # alpha_3: mispricing coefficient
+                [10.0, 10.0],
+                [100.0, 100.0],
+                [50.0, 50.0],
+                [5.0, 5.0],
             ])
 
         self.alpha = np.atleast_2d(alpha)
@@ -325,12 +314,8 @@ class LiquidityKernelArrivalModel(ArrivalModel):
         assert K >= 1, f"K must be >= 1, got {K}"
         assert liquidity_scale > 0, f"liquidity_scale must be positive, got {liquidity_scale}"
 
-        # Pre-compute kernel weights for the K executable intervals in each
-        # direction. Distance 0 is the immediately executable interval:
-        # sells use L[i-1], buys use L[i].
-        self.kernel_weights = np.exp(-beta * np.arange(K))  # shape (K,)
+        self.kernel_weights = np.exp(-beta * np.arange(K))
 
-        # INTERNAL STATE: Initialize intensity to baseline (alpha_1)
         self.current_state = np.ones((num_trajectories, 2)) * self.alpha[1]
 
         super().__init__(
@@ -364,60 +349,48 @@ class LiquidityKernelArrivalModel(ArrivalModel):
         if state is None:
             return self.current_state
 
-        liquidity_array = np.asarray(state['liquidity_array'], dtype=float)  # (N, num_ticks)
+        liquidity_array = np.asarray(state['liquidity_array'], dtype=float)
         if liquidity_array.ndim == 1:
             liquidity_array = liquidity_array.reshape(1, -1)
-        current_tick = np.atleast_1d(state['current_tick'])  # (N,)
-        tick_lower_global = state['tick_lower_global']   # scalar
-        Z = np.atleast_1d(state['amm_price']).astype(float)  # (N,)
-        S = np.atleast_1d(state['midprice']).astype(float)   # (N,)
+        current_tick = np.atleast_1d(state['current_tick'])
+        tick_lower_global = state['tick_lower_global']
+        Z = np.atleast_1d(state['amm_price']).astype(float)
+        S = np.atleast_1d(state['midprice']).astype(float)
 
         num_ticks = liquidity_array.shape[1]
-        current_tick_idx = (current_tick - tick_lower_global).astype(np.int64)  # (N,)
+        current_tick_idx = (current_tick - tick_lower_global).astype(np.int64)
 
-        # Build index arrays for K executable intervals in each direction.
-        # At tick i, sells use L[i-1] first and buys use L[i] first.
-        offsets = np.arange(self.K)  # (K,)
-        sell_indices = current_tick_idx[:, None] - 1 - offsets[None, :]  # (N, K) -- left
-        buy_indices = current_tick_idx[:, None] + offsets[None, :]       # (N, K) -- right
+        offsets = np.arange(self.K)
+        sell_indices = current_tick_idx[:, None] - 1 - offsets[None, :]
+        buy_indices = current_tick_idx[:, None] + offsets[None, :]
 
-        # Validity masks (in-bounds check)
         sell_valid = (sell_indices >= 0) & (sell_indices < num_ticks)
         buy_valid = (buy_indices >= 0) & (buy_indices < num_ticks)
 
-        # Clip for safe indexing, then zero out invalid positions
         sell_indices_safe = np.clip(sell_indices, 0, num_ticks - 1)
         buy_indices_safe = np.clip(buy_indices, 0, num_ticks - 1)
 
-        traj_idx = np.arange(self.num_trajectories)[:, None]  # (N, 1)
-        sell_liq = liquidity_array[traj_idx, sell_indices_safe] * sell_valid  # (N, K)
-        buy_liq = liquidity_array[traj_idx, buy_indices_safe] * buy_valid    # (N, K)
+        traj_idx = np.arange(self.num_trajectories)[:, None]
+        sell_liq = liquidity_array[traj_idx, sell_indices_safe] * sell_valid
+        buy_liq = liquidity_array[traj_idx, buy_indices_safe] * buy_valid
 
-        # Kernel-weighted sum: (N, K) @ (K,) -> (N,)
         weighted_liq_sell = sell_liq @ self.kernel_weights / self.liquidity_scale
         weighted_liq_buy = buy_liq @ self.kernel_weights / self.liquidity_scale
 
-        # Stack directional liquidity: (N, 2)
         weighted_liq = np.stack([weighted_liq_sell, weighted_liq_buy], axis=1)
 
-        # One-sided arbitrage term: arbs only fire on the side that profits
-        # from the gap. S > Z (AMM underpriced) -> arb buys, no arb sells.
-        # S < Z (AMM overpriced) -> arb sells, no arb buys. The disadvantaged
-        # side keeps its noise baseline rather than being suppressed below it.
-        gap = S - Z                                            # (N,)
-        arb_buy = self.alpha[3, 1] * np.maximum(gap, 0.0)      # (N,)
-        arb_sell = self.alpha[3, 0] * np.maximum(-gap, 0.0)    # (N,)
-        arb = np.stack([arb_sell, arb_buy], axis=1)            # (N, 2)
+        gap = S - Z
+        arb_buy = self.alpha[3, 1] * np.maximum(gap, 0.0)
+        arb_sell = self.alpha[3, 0] * np.maximum(-gap, 0.0)
+        arb = np.stack([arb_sell, arb_buy], axis=1)
 
-        # Linear intensity: alpha_1 + alpha_2 * weighted_liq + arb
         linear_part = (
             self.episode_baseline_intensity
             + self.alpha[2] * weighted_liq
             + arb
-        )  # (N, 2)
+        )
 
-        # Apply floor
-        self.current_state = np.maximum(self.alpha[0], linear_part)  # (N, 2)
+        self.current_state = np.maximum(self.alpha[0], linear_part)
 
         return self.current_state
 
@@ -451,10 +424,10 @@ class PoissonNonLinearArrivalModel(ArrivalModel):
     ):
         if alpha is None:
             alpha = np.array([
-                [10.0, 10.0],    # α₀: minimum intensity floor
-                [100.0, 100.0], # α₁: baseline intensity
-                [50.0, 50.0],   # α₂: liquidity coefficient
-                [5.0, 5.0],     # α₃: arbitrage coefficient
+                [10.0, 10.0],
+                [100.0, 100.0],
+                [50.0, 50.0],
+                [5.0, 5.0],
             ])
 
         self.alpha = np.atleast_2d(alpha)
@@ -464,7 +437,6 @@ class PoissonNonLinearArrivalModel(ArrivalModel):
         assert np.all(self.alpha[0] >= 0), "α₀ (floor) must be non-negative"
         assert liquidity_scale > 0, f"liquidity_scale must be positive, got {liquidity_scale}"
 
-        # INTERNAL STATE: Initialize intensity to baseline (α₁)
         self.current_state = np.ones((num_trajectories, 2)) * self.alpha[1]
 
         super().__init__(
@@ -472,7 +444,7 @@ class PoissonNonLinearArrivalModel(ArrivalModel):
             max_value=np.array([[1, 1]]) * self._get_max_intensity(),
             step_size=step_size,
             terminal_time=0.0,
-            initial_state=self.alpha[1].reshape(1, 2),  # baseline as initial
+            initial_state=self.alpha[1].reshape(1, 2),
             num_trajectories=num_trajectories,
             seed=seed,
         )
@@ -504,28 +476,19 @@ class PoissonNonLinearArrivalModel(ArrivalModel):
         if state is None:
             return self.current_state
 
-        # Extract and normalize liquidity
-        L = np.atleast_1d(state['active_liquidity']).astype(float) / self.liquidity_scale  # (N,)
-        Z = np.atleast_1d(state['amm_price']).astype(float)                                 # (N,) - AMM price
-        S = np.atleast_1d(state['midprice']).astype(float)                                  # (N,) - external midprice
+        L = np.atleast_1d(state['active_liquidity']).astype(float) / self.liquidity_scale
+        Z = np.atleast_1d(state['amm_price']).astype(float)
+        S = np.atleast_1d(state['midprice']).astype(float)
 
-        # Compute mispricing term (S - Z)
-        # When S > Z (AMM underpriced): positive → increases BUY, decreases SELL
-        # When S < Z (AMM overpriced): negative → increases SELL, decreases BUY
-        mispricing = (S - Z)[:, None]  # (N, 1)
-        L_expanded = L[:, None]         # (N, 1)
+        mispricing = (S - Z)[:, None]
+        L_expanded = L[:, None]
 
-        # Sign multiplier: [-1, +1] for [sell, buy]
-        # SELL: -a3*(S-Z) -> when S>Z, reduces sell intensity
-        # BUY:  +a3*(S-Z) -> when S>Z, increases buy intensity
         sign_multiplier = np.array([-1.0, 1.0])
 
-        # Compute linear part: a1 + a2*L +/- a3*(S-Z)
         linear_part = (self.episode_baseline_intensity + self.alpha[2] * L_expanded
-                       + self.alpha[3] * sign_multiplier * mispricing)  # (N, 2)
+                       + self.alpha[3] * sign_multiplier * mispricing)
 
-        # Apply floor at minimum intensity
-        self.current_state = np.maximum(self.alpha[0], linear_part)  # (N, 2)
+        self.current_state = np.maximum(self.alpha[0], linear_part)
 
         return self.current_state
 

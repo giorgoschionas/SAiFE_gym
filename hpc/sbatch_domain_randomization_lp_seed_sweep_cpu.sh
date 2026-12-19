@@ -1,7 +1,4 @@
 #!/bin/bash -l
-
-# Slurm array job for domain-randomized LP PPO seed replicates.
-
 #SBATCH -J dr_ppo_seed_sweep
 #SBATCH -N 1
 #SBATCH -n 16

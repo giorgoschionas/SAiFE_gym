@@ -1,10 +1,6 @@
 import numpy as np
 import math
 
-# ============================================================================
-# Uniswap V3 Concentrated Liquidity Functions
-# ============================================================================
-
 def price_to_tick(price: float) -> int:
     """Convert price to tick index"""
     return int(np.floor(np.log(price) / np.log(1.0001)))
@@ -61,11 +57,8 @@ def get_position_value_vec(L, external_p_current, sqrt_p_current, sqrt_p_lower, 
     above = sqrt_p_current >= sqrt_p_upper
     below = sqrt_p_current <= sqrt_p_lower
 
-    # Case 1: price above range → 100% token1
     v_above = L * (sqrt_p_upper - sqrt_p_lower)
-    # Case 2: price below range → 100% token0, valued at current price
     v_below = external_p_current * L * (sqrt_p_upper - sqrt_p_lower) / (sqrt_p_lower * sqrt_p_upper)
-    # Case 3: price in range → mix: V = x * P_ext + y
     v_in = L * (external_p_current / sqrt_p_current + sqrt_p_current - sqrt_p_lower - external_p_current / sqrt_p_upper)
 
     return np.where(above, v_above, np.where(below, v_below, v_in))
@@ -86,31 +79,15 @@ def get_position_value(L, external_price_current, sqrt_price_current, sqrt_price
         float: Total value in terms of Asset Y
     """
 
-    # Case 1: Current price is ABOVE the range (Position is 100% Asset Y)
     if sqrt_price_current >= sqrt_price_upper:
         return L * (sqrt_price_upper - sqrt_price_lower)
 
-    # Case 2: Current price is BELOW the range (Position is 100% Asset X)
     elif sqrt_price_current <= sqrt_price_lower:
-        # We hold max X, valued at current price P
-        # x_max = L * (upper - lower) / (lower * upper)
         return external_price_current * L * (sqrt_price_upper - sqrt_price_lower) / (sqrt_price_lower * sqrt_price_upper)
 
-    # Case 3: Current price is IN RANGE (Mix of X and Y)
     else:
-        # Derived from V = y + x*P_ext
         return L * (external_price_current / sqrt_price_current + sqrt_price_current - sqrt_price_lower - external_price_current / sqrt_price_upper)
 
-
-# Functions for collecting fees
-# delta change of amount of Token A
-# def delta_x(p1, p2):
-#     return 1 / math.sqrt(p2) - 1 / math.sqrt(p1)
-
-
-# # delta change of amount of Token B
-# def delta_y(p1, p2):
-#     return math.sqrt(p2) - math.sqrt(p1)
 
 def delta_x_vec(p_high, p_low):
     p_high = np.asarray(p_high, dtype=np.float64)

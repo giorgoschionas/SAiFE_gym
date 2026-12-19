@@ -224,7 +224,6 @@ def test_vector_adapter_matches_raw_and_autoresets_on_next_step(n):
             np.testing.assert_array_equal(info[f"_{key}"], np.ones(n, dtype=bool))
     terminal_obs = deepcopy(obs)
     assert terminated.all()
-    # A rebalance would deploy liquidity if the autoreset call executed actions.
     obs, rewards, terms, truncs, info = env.step(np.tile([-2.0, 2.0, -1.0], (n, 1)))
     expected, _ = reference.reset()
     assert data_equivalence(obs, expected, exact=True)

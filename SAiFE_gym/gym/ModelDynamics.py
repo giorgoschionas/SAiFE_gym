@@ -29,7 +29,6 @@ def _tick_fees(num_ticks, rows, columns, lp_liquidity, liquidity, fees0, fees1, 
     """Compute each position's exact gross totals and its share at the given ticks."""
     shares = np.divide(lp_liquidity[rows], liquidity,
                        out=np.zeros_like(liquidity), where=liquidity > 0)
-    # NumPy's pairwise sum depends on the column placement and row width.
     weighted = np.zeros((len(lp_liquidity), num_ticks), dtype=np.float64)
     weighted[rows, columns] = fees0 * shares
     gross0 = weighted.sum(axis=1)
@@ -122,8 +121,6 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
     """
 
-    # Custom fee hooks run with the original full batch unless the concrete
-    # dynamics explicitly uses the standard collection and entry-snapshot rules.
     _standard_rebalance_fees = True
 
     def __init__(
@@ -133,12 +130,12 @@ class UniswapV3ModelDynamics(ModelDynamics):
         price_impact_model: PriceImpactModel = None,
         fee_accounting_model: FeeAccountingModel = None,
         num_trajectories: int = 1,
-        fee_tier: float = 0.003,           # 0.3% fee tier
-        tau: int = 5,                      # Number of ticks around current tick
-        num_ticks: int = 2000,             # Total ticks to track in liquidity array
-        exponential_value: float = 1.0001, # Base for exponential tick spacing
-        gas_cost: float = 20,      # Fixed cost per rebalance in token1 units
-        swap_fee_rate: float = 0.0,        # Fee rate on imbalanced swap amount
+        fee_tier: float = 0.003,
+        tau: int = 5,
+        num_ticks: int = 2000,
+        exponential_value: float = 1.0001,
+        gas_cost: float = 20,
+        swap_fee_rate: float = 0.0,
         seed: int = None,
         gas_cost_model: GasCostModel = None,
         *,
@@ -167,14 +164,8 @@ class UniswapV3ModelDynamics(ModelDynamics):
         self.cache_lp_fees = cache_lp_fees
         self._fee_cache = None
 
-        # Track the center of the liquidity array (set during state initialization)
         self.tick_lower_global = None
-        # Precomputed lattice AMM[i] = sqrt(exponential_value^i); built in _build_sqrt_grid()
-        # once tick_lower_global is known. Shape: (num_ticks + 1,) so AMM[i+1] at the last
-        # interior tick is a safe lookup.
         self.sqrt_grid = None
-        # Cached arrivals from the most recent get_arrivals() call. Read by diagnostic
-        # agents that key off realised order flow. Shape: (num_trajectories, 2) [sell, buy].
         self.last_arrivals = np.zeros((num_trajectories, 2), dtype=bool)
 
     def _build_sqrt_grid(self):
@@ -225,20 +216,15 @@ class UniswapV3ModelDynamics(ModelDynamics):
         """
         action = action.copy()
 
-        # Round to integers first — continuous actions from PPO must snap to tick grid
-        # before the width constraint is applied (avoids zero-width positions)
         action[:, 0] = np.round(action[:, 0])
         action[:, 1] = np.round(action[:, 1])
 
-        # Clip to box bounds
         action[:, 0] = np.clip(action[:, 0], -self.tau, self.tau - 1)
         action[:, 1] = np.clip(action[:, 1], -self.tau + 1, self.tau)
 
-        # Ensure lower < upper (add minimum width of 1 tick if violated)
         invalid = action[:, 0] >= action[:, 1]
         action[invalid, 1] = action[invalid, 0] + 1
 
-        # Re-clip upper after adjustment
         action[:, 1] = np.clip(action[:, 1], -self.tau + 1, self.tau)
 
         return action
@@ -392,7 +378,6 @@ class UniswapV3ModelDynamics(ModelDynamics):
         return _PositionFeeInputs(start, width, state[LP_LIQUIDITY_KEY].copy(), *in_range)
 
     def _standard_fee_grids(self, state):
-        # Shared arrays need broadcasting. Other layouts can change reduction order.
         shape = (state[LP_LIQUIDITY_KEY].size, self.num_ticks)
         return (state[LP_LIQUIDITY_KEY].dtype == np.float64
                 and all(state[key].shape == shape and state[key].dtype == np.float64
@@ -405,7 +390,6 @@ class UniswapV3ModelDynamics(ModelDynamics):
         if self._standard_fee_grids(state):
             return self._position_fee_inputs(state).gross_fees(self.num_ticks, include_shares=True)
 
-        # Preserve dense arithmetic for externally supplied nonstandard arrays.
         lp_liq = state[LP_LIQUIDITY_KEY]
         lp_lower = state[LP_TICK_LOWER_KEY].astype(np.int64)
         lp_upper = state[LP_TICK_UPPER_KEY].astype(np.int64)
@@ -511,17 +495,14 @@ class UniswapV3ModelDynamics(ModelDynamics):
             self._claimable_lp_fees(include_gross=True)
         )
 
-        # Compute ratio of net to gross (guarded for zero gross)
         safe_gross0 = np.where(gross_fee0 > 0, gross_fee0, 1.0)
         safe_gross1 = np.where(gross_fee1 > 0, gross_fee1, 1.0)
         net_ratio0 = np.where(gross_fee0 > 0, net_fee0 / safe_gross0, 0.0)
         net_ratio1 = np.where(gross_fee1 > 0, net_fee1 / safe_gross1, 0.0)
 
-        # Subtract only the net portion from pool fee arrays
         self.state[FEES0_KEY] -= self.state[FEES0_KEY] * lp_share_in_range * net_ratio0[:, None]
         self.state[FEES1_KEY] -= self.state[FEES1_KEY] * lp_share_in_range * net_ratio1[:, None]
 
-        # Zero out snapshots after use
         self.state[LP_FEE_SNAPSHOT0_KEY] = np.zeros(self.num_trajectories, dtype=np.float64)
         self.state[LP_FEE_SNAPSHOT1_KEY] = np.zeros(self.num_trajectories, dtype=np.float64)
 
@@ -608,8 +589,6 @@ class UniswapV3ModelDynamics(ModelDynamics):
         if range_fees or len(paths) == self.num_trajectories:
             self._rebalance_positions(action[paths], paths, range_fees)
         else:
-            # Custom hooks can inspect or mutate the entire batch. Preserve
-            # their original calling convention and restore held rows afterward.
             hold_mask = ~rebalance_mask
             _SAVE_KEYS = [
                 LP_LIQUIDITY_KEY, LP_TICK_LOWER_KEY, LP_TICK_UPPER_KEY,
@@ -637,7 +616,6 @@ class UniswapV3ModelDynamics(ModelDynamics):
                 self.num_ticks, rows, ticks, state[LP_LIQUIDITY_KEY][paths],
                 state[POOL_LIQUIDITY_ARRAY_KEY][cells], state[FEES0_KEY][cells], state[FEES1_KEY][cells],
             )
-        # Preserve the original reduction order for nonstandard array layouts.
         gross0, gross1, shares = self._compute_gross_lp_fees(state)
         return gross0[paths], gross1[paths], shares[cells]
 
@@ -655,10 +633,8 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
     def _set_position_values(self, key, selection, values):
         if isinstance(selection, slice):
-            # Full-batch hooks may retain references to the previous position.
             self.state[key] = np.full(self.num_trajectories, values) if np.isscalar(values) else values
             return
-        # Legacy states may store tick bounds or LP fields in another dtype.
         target = self.state[key]
         dtype = np.asarray(values).dtype
         if target.dtype != dtype or not target.flags.writeable:
@@ -667,7 +643,6 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
     def _rebalance_positions(self, action, paths, range_fees):
         state = self.state
-        # A full-batch view preserves in-place updates made by custom fee hooks.
         selection = paths if range_fees else slice(None)
         sqrt_p = state[POOL_SQRT_PRICE_KEY][selection]
         external_price = state[ASSET_PRICE_KEY][selection]
@@ -676,15 +651,10 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
         has_position = lp_liq > 0
 
-        # --- Phase 1: Compute wealth ---
-        # Trajectories that have never deployed get initial_wealth as starting capital.
-        # Trajectories that were previously deployed but are now bankrupt (lp_liq == 0
-        # after gas costs drained their wealth) correctly start at 0, not initial_wealth.
         ever_deployed = state[LP_EVER_DEPLOYED_KEY][paths]
         wealth = np.where(ever_deployed, 0.0, state[INITIAL_WEALTH_KEY][paths])
 
         if np.any(has_position):
-            # Compute position value for trajectories with existing positions
             lp_lower = state[LP_TICK_LOWER_KEY][paths].astype(np.int64)
             lp_upper = state[LP_TICK_UPPER_KEY][paths].astype(np.int64)
             sqrt_p_lower = np.sqrt(self.exponential_value ** lp_lower.astype(np.float64))
@@ -692,17 +662,11 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
             pos_value = get_position_value_vec(lp_liq, external_price, sqrt_p, sqrt_p_lower, sqrt_p_upper)
 
-            # Collect LP's share of fees (subtracts net portion from pool arrays,
-            # zeros snapshots). Cumulative LP_COLLECTED_FEES is updated per-step by
-            # _accrue_lp_fees, so we do NOT re-add here — the delta between pre- and
-            # post-rebalance unclaimed is already baked into the cumulative counter.
-            # Empty ranges give undeployed paths no grid entries.
             rows, ticks = self._range_ticks(lp_lower, np.where(has_position, lp_upper, lp_lower))
             cells = (paths[rows], ticks)
             fee0, fee1 = (self._collect_rebalance_fees(paths, rows, ticks) if range_fees
                           else self._collect_lp_fees())
 
-            # Convert fee0 (token0) to token1 value using external price
             fee_value = fee0 * external_price + fee1
 
             wealth_with_pos = pos_value + fee_value
@@ -719,17 +683,14 @@ class UniswapV3ModelDynamics(ModelDynamics):
 
             wealth = np.where(has_position, wealth_with_pos, wealth)
 
-            # Remove LP's liquidity from pool at old range
             self.state[POOL_LIQUIDITY_ARRAY_KEY][cells] -= lp_liq[rows]
 
-        # --- Phase 2: Deploy new position ---
         new_lower = current_tick + np.round(action[:, 0]).astype(np.int64)
         new_upper = current_tick + np.round(action[:, 1]).astype(np.int64)
 
         sqrt_p_new_lower = np.sqrt(self.exponential_value ** new_lower.astype(np.float64))
         sqrt_p_new_upper = np.sqrt(self.exponential_value ** new_upper.astype(np.float64))
 
-        # Apply decomposed rebalancing cost (only for existing positions)
         if np.any(has_position):
             alpha_new = self._compute_token0_fraction_vec(sqrt_p, sqrt_p_new_lower, sqrt_p_new_upper)
             swap_cost = self.swap_fee_rate * np.abs(alpha_new - alpha_current) * wealth
@@ -738,26 +699,21 @@ class UniswapV3ModelDynamics(ModelDynamics):
             total_cost = np.where(has_position, current_gas_cost + swap_cost, 0.0)
             wealth = np.maximum(wealth - total_cost, 0.0)
 
-        # Value per unit liquidity at new range
         value_per_L = get_position_value_vec(
             np.ones(len(paths)), external_price, sqrt_p, sqrt_p_new_lower, sqrt_p_new_upper
         )
 
-        # Compute new liquidity (handle zero value_per_L)
         new_L = np.where(value_per_L > 0, wealth / value_per_L, 0.0)
 
-        # Add new liquidity to pool at new range
         rows, ticks = self._range_ticks(new_lower, new_upper)
         cells = (paths[rows], ticks)
         self.state[POOL_LIQUIDITY_ARRAY_KEY][cells] += new_L[rows]
 
-        # --- Phase 3: Update LP state ---
         self._set_position_values(LP_LIQUIDITY_KEY, selection, new_L)
         self._set_position_values(LP_TICK_LOWER_KEY, selection, new_lower)
         self._set_position_values(LP_TICK_UPPER_KEY, selection, new_upper)
         self.state[LP_EVER_DEPLOYED_KEY][paths] |= new_L > 0
 
-        # --- Phase 4: Snapshot pre-existing fees in new range ---
         if range_fees:
             snapshot0, snapshot1, _ = self._rebalance_tick_fees(paths, rows, ticks)
         else:
@@ -765,8 +721,6 @@ class UniswapV3ModelDynamics(ModelDynamics):
         self._set_position_values(LP_FEE_SNAPSHOT0_KEY, selection, snapshot0)
         self._set_position_values(LP_FEE_SNAPSHOT1_KEY, selection, snapshot1)
 
-        # Unclaimed bucket is absorbed into the new position; reset to zero so the next
-        # per-step accrual measures only post-rebalance fee earnings.
         self._set_position_values(LP_UNCLAIMED_FEES0_KEY, selection, 0.0)
         self._set_position_values(LP_UNCLAIMED_FEES1_KEY, selection, 0.0)
 

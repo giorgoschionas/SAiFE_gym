@@ -25,19 +25,15 @@ from SAiFE_gym.gym.observation_features import (
 )
 
 DEFAULT_OBS_KEYS = [
-    MISPRICING_KEY,            # adverse selection signal
-    LP_LOWER_OFFSET_KEY,       # distance from current tick to lower bound
-    LP_UPPER_OFFSET_KEY,       # distance from current tick to upper bound
-    # LP_LIQUIDITY_KEY,        # not directly actionable for hold/rebalance
-    # LP_COLLECTED_FEES0_KEY,  # cumulative, not actionable
-    # LP_COLLECTED_FEES1_KEY,  # cumulative, not actionable
-    # ASSET_PRICE_KEY,         # nearly constant at low volatility; captured by mispricing
-    TIME_KEY,                  # episode clock
-    HAS_POSITION_KEY,          # disambiguates cash/undeployed from active LP ranges
-    PORTFOLIO_VALUE_RATIO_KEY, # wealth scaled by initial capital
-    PENDING_FEE_SHARE_KEY,     # pending fee value / total portfolio value
-    RELATIVE_GAS_COST_KEY,     # total portfolio value / current rebalance gas cost
-]  # obs_dim = 8
+    MISPRICING_KEY,
+    LP_LOWER_OFFSET_KEY,
+    LP_UPPER_OFFSET_KEY,
+    TIME_KEY,
+    HAS_POSITION_KEY,
+    PORTFOLIO_VALUE_RATIO_KEY,
+    PENDING_FEE_SHARE_KEY,
+    RELATIVE_GAS_COST_KEY,
+]
 
 _ARRAY_KEYS = {POOL_LIQUIDITY_ARRAY_KEY, FEES0_KEY, FEES1_KEY}
 
@@ -58,7 +54,7 @@ class StableBaselinesAMMEnvironment(VecEnv):
         obs_keys: Optional[List[str]] = None,
         store_terminal_observation_info: bool = True,
     ):
-        self.env = amm_env  # must be set before super().__init__() calls get_attr()
+        self.env = amm_env
         self.obs_keys = obs_keys if obs_keys is not None else DEFAULT_OBS_KEYS
         self.obs_dim = len(self.obs_keys)
         self.store_terminal_observation_info = store_terminal_observation_info
@@ -81,10 +77,6 @@ class StableBaselinesAMMEnvironment(VecEnv):
             dtype=np.float32,
         )
         super().__init__(amm_env.num_trajectories, flat_obs_space, gymnasium_act_space)
-
-    # ------------------------------------------------------------------
-    # Core VecEnv methods
-    # ------------------------------------------------------------------
 
     def _flatten_obs(self, state_dict: dict) -> np.ndarray:
         """Return shape (num_trajectories, obs_dim) float32 array."""
@@ -127,17 +119,13 @@ class StableBaselinesAMMEnvironment(VecEnv):
         if dones.all():
             if self.store_terminal_observation_info:
                 for i, info in enumerate(infos):
-                    info["terminal_observation"] = flat_obs[i]  # shape (obs_dim,)
+                    info["terminal_observation"] = flat_obs[i]
             reset_obs, _ = self.env.reset()
             flat_obs = self._flatten_obs(reset_obs)
         return flat_obs, rewards, dones, infos
 
     def close(self) -> None:
         pass
-
-    # ------------------------------------------------------------------
-    # VecEnv stubs
-    # ------------------------------------------------------------------
 
     def _selected_indices(self, indices: VecEnvIndices = None) -> List[int]:
         selected = list(self._get_indices(indices))
@@ -192,10 +180,6 @@ class StableBaselinesAMMEnvironment(VecEnv):
 
     def get_images(self) -> Sequence[np.ndarray]:
         return []
-
-    # ------------------------------------------------------------------
-    # Properties
-    # ------------------------------------------------------------------
 
     @property
     def num_trajectories(self) -> int:

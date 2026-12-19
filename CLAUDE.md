@@ -4,11 +4,10 @@ SAiFE_gym is a vectorized Reinforcement Learning simulator for Automated Market 
 
 ## Development Setup
 
-```bash
-# Install dependencies
-pip install -r requirements.txt
+The project uses Python 3.12 with a virtual environment in `venv/`.
 
-# The project uses Python 3.12 with a virtual environment (venv/)
+```bash
+pip install -r requirements.txt
 source venv/bin/activate   
 ```
 
@@ -48,10 +47,7 @@ liquidity_array[i] = liquidity for absolute tick (tick_lower + i)
 
 **Conversion between array index and absolute tick:**
 ```python
-# Array index → Absolute tick
 absolute_tick = tick_lower + array_index
-
-# Absolute tick → Array index
 array_index = absolute_tick - tick_lower
 ```
 
@@ -313,7 +309,6 @@ When writing code for SAiFE_gym, **always prioritize vectorization**:
 
 **Example - Bad (Sequential):**
 ```python
-# DON'T DO THIS
 for i in range(num_trajectories):
     if amount_remaining[i] > 0:
         price[i] = update_price(price[i], amount[i])
@@ -321,7 +316,6 @@ for i in range(num_trajectories):
 
 **Example - Good (Vectorized):**
 ```python
-# DO THIS INSTEAD
 active = amount_remaining > 0
 price = np.where(active, update_price(price, amount), price)
 ```

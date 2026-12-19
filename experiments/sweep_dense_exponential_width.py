@@ -19,7 +19,6 @@ from time import perf_counter
 
 os.environ.setdefault("MPLBACKEND", "Agg")
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/saife_matplotlib")
-# Avoid one BLAS thread pool per simulation worker.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
@@ -52,7 +51,6 @@ def parse_args(argv=None):
     args, remaining = parser.parse_known_args(argv)
     environment = trainer.parse_args(remaining)
     if environment.smoke_test:
-        # Keep market dynamics/horizon unchanged; reduce evaluation work only.
         environment.num_trajectories = 2
         environment.n_eval_episodes = 2
         args.half_widths = [1, environment.tau]
@@ -87,14 +85,10 @@ def replay_dense_rewards(wealth, initial_wealth, risk_aversions):
         reward_function = DenseExponentialUtility(risk)
         increments = reward_function.calculate(current, None, following)
         total = increments.sum(axis=0, dtype=np.float64)
-        # Compare the whole path with one endpoint increment. Reuse the stable
-        # calculation: individual utility levels can overflow even when their
-        # difference is finite, and direct division loses accuracy near a=0.
         expected = reward_function.calculate(
             {PORTFOLIO_VALUE_KEY: wealth[0], INITIAL_WEALTH_KEY: initial_wealth},
             None, {PORTFOLIO_VALUE_KEY: wealth[-1]},
         )
-        # Relative to the objective's scale; absolute near zero.
         error = np.max(np.abs(total - expected) / np.maximum(1.0, np.abs(expected)))
         if not np.all(np.isfinite(total)) or error > 1e-8:
             raise FloatingPointError(f"Dense reward telescoping failed at risk_aversion={risk}: {error}")
@@ -126,8 +120,6 @@ def run_episode(environment, width, episode, risk_aversions):
             obs, rewards, terminated, truncated, _ = env.step(action)
             wealth[step + 1] = obs[PORTFOLIO_VALUE_KEY]
             actual_total += rewards
-            # This accumulator infers an inventory penalty from PnL - reward.
-            # Feed PnL for accounting only and omit that inapplicable diagnostic.
             behavior.after_step(before, obs, wealth[step + 1] - wealth[step])
             if (terminated | truncated).all():
                 if step != env.n_steps - 1:
@@ -164,17 +156,11 @@ def summarize(pnl, rewards, widths, risks, bootstrap_resamples=2000, seed=98765)
     rng = np.random.default_rng(seed)
     weights = rng.multinomial(n_episodes, np.full(n_episodes, 1 / n_episodes),
                               size=bootstrap_resamples) / n_episodes
-    # Scale each width/risk pair before reducing: a sum can overflow even
-    # when every sample and its mean are representable. Restore the original
-    # utility units before comparing widths; this does not normalize rewards
-    # supplied to the agent or change the expected-utility objective.
     reward_scales = np.max(np.abs(rewards), axis=(-2, -1))
     reward_scales = np.where(reward_scales == 0.0, 1.0, reward_scales)
     scaled_batch_means = (rewards / reward_scales[..., None, None]).mean(axis=-1)
     scaled_means = scaled_batch_means.mean(axis=-1)
     scaled_bootstrap = np.einsum("be,wae->bwa", weights, scaled_batch_means)
-    # Convex averages stay in [-1, 1]; remove only floating-point overshoot
-    # before restoring a scale potentially close to float64's maximum.
     scaled_bootstrap = np.clip(scaled_bootstrap, -1.0, 1.0)
     means = scaled_means * reward_scales
     bootstrap = scaled_bootstrap * reward_scales
@@ -185,8 +171,6 @@ def summarize(pnl, rewards, widths, risks, bootstrap_resamples=2000, seed=98765)
     for wi, width in enumerate(widths):
         values = pnl[wi].ravel()
         for ai, risk in enumerate(risks):
-            # Exponential weights emphasize losses for a > 0, gains for a < 0,
-            # and are uniform at a = 0. The neutral CE is simply mean PnL.
             log_terms = -risk * pnl[wi]
             shift = log_terms.max()
             scaled_terms = np.exp(log_terms - shift)
@@ -194,11 +178,8 @@ def summarize(pnl, rewards, widths, risks, bootstrap_resamples=2000, seed=98765)
                 ce = values.mean()
                 ce_bootstrap = weights @ pnl[wi].mean(axis=-1)
             elif np.max(np.abs(log_terms)) <= 0.5:
-                # log1p avoids cancellation close to risk neutrality.
                 mean_rewards = np.concatenate(([means[wi, ai]], bootstrap[:, wi, ai]))
                 scaled_means = -risk * mean_rewards
-                # Divide out a analytically to retain the mean-PnL limit even
-                # when a * mean_reward is subnormal or underflows to zero.
                 ratio = np.divide(
                     np.log1p(scaled_means), scaled_means,
                     out=np.ones_like(scaled_means), where=scaled_means != 0.0,
@@ -208,9 +189,6 @@ def summarize(pnl, rewards, widths, risks, bootstrap_resamples=2000, seed=98765)
             else:
                 log_batch_means = np.logaddexp.reduce(log_terms, axis=-1) - np.log(n_trajectories)
                 ce = -(np.logaddexp.reduce(log_batch_means) - np.log(n_episodes)) / risk
-                # A bootstrap sample may omit the episode containing the global
-                # exponential maximum. Keep its weighted mean in log space so
-                # the remaining episodes cannot all underflow to zero.
                 with np.errstate(divide="ignore"):
                     log_weights = np.log(weights)
                 ce_bootstrap = -np.logaddexp.reduce(log_weights + log_batch_means, axis=-1) / risk
@@ -235,12 +213,9 @@ def summarize(pnl, rewards, widths, risks, bootstrap_resamples=2000, seed=98765)
             rows.append(row)
             if best[ai] == wi:
                 optimum_rows.append(row.copy())
-    # Use a common positive scale across widths for each risk so slope
-    # differences cannot overflow. Convert the original absolute tolerance.
     curve_scales = reward_scales.max(axis=0)
     with np.errstate(over="ignore"):
         slope_tolerance = 1e-12 / curve_scales
-    # Concavity means non-increasing secant slopes, including uneven grids.
     slopes = np.diff(means / curve_scales, axis=0) / np.diff(widths)[:, None]
     slope_changes = np.diff(slopes, axis=0)
     bootstrap_slopes = np.diff(bootstrap / curve_scales, axis=1) / np.diff(widths)[None, :, None]

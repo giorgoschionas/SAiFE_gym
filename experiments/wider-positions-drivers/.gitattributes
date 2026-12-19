@@ -1,5 +1,3 @@
-# Preserve the recorded CARA results on checkout.
 risk-aversion/cara/** -text
 
-# Python's CSV writer uses CRLF.
 *.csv -text whitespace=cr-at-eol

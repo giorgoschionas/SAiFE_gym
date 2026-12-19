@@ -33,13 +33,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from experiments.domain_randomization_rl.evaluation_grid import (  # noqa: E402
+from experiments.domain_randomization_rl.evaluation_grid import (
     EVALUATION_GRID_VERSION,
     EVALUATION_SETS,
     EvaluationSet,
     configured_evaluation_grid,
 )
-from experiments.helpers import (  # noqa: E402
+from experiments.helpers import (
     FEE_TIER,
     INITIAL_PRICE,
     NUM_TICKS,
@@ -47,44 +47,44 @@ from experiments.helpers import (  # noqa: E402
     TERMINAL_TIME,
     wrap_env,
 )
-from experiments.domain_randomization_rl.policy_behavior_diagnostics import (  # noqa: E402
+from experiments.domain_randomization_rl.policy_behavior_diagnostics import (
     BEHAVIOR_DIAGNOSTIC_COLUMNS,
     BEHAVIOR_DIAGNOSTICS_SCHEMA_VERSION,
     PolicyBehaviorAccumulator,
     cash_behavior_diagnostics,
     zero_behavior_diagnostics,
 )
-from SAiFE_gym.agents.BaselineAgents import PeriodicRebalanceAgent  # noqa: E402
-from SAiFE_gym.gym.AMMEnvironment import AMMEnvironment  # noqa: E402
-from SAiFE_gym.gym.ModelDynamics import UniswapV3ModelDynamics  # noqa: E402
-from SAiFE_gym.gym.StableBaselinesAMMEnvironment import (  # noqa: E402
+from SAiFE_gym.agents.BaselineAgents import PeriodicRebalanceAgent
+from SAiFE_gym.gym.AMMEnvironment import AMMEnvironment
+from SAiFE_gym.gym.ModelDynamics import UniswapV3ModelDynamics
+from SAiFE_gym.gym.StableBaselinesAMMEnvironment import (
     StableBaselinesAMMEnvironment,
 )
-from SAiFE_gym.gym.domain_randomization import (  # noqa: E402
+from SAiFE_gym.gym.domain_randomization import (
     DEFAULT_DOMAIN_RANDOMIZATION_SEED_OFFSET,
     DomainParameters,
     DomainRandomizedAMMEnvironment,
     UniformDomainRandomizationConfig,
 )
-from SAiFE_gym.gym.index_names import LP_LIQUIDITY_KEY  # noqa: E402
-from SAiFE_gym.gym.simulation_core import (  # noqa: E402
+from SAiFE_gym.gym.index_names import LP_LIQUIDITY_KEY
+from SAiFE_gym.gym.simulation_core import (
     DEFAULT_BACKGROUND_LIQUIDITY,
     validate_background_liquidity,
 )
-from SAiFE_gym.rewards.RewardFunctions import (  # noqa: E402
+from SAiFE_gym.rewards.RewardFunctions import (
     RewardFunction,
     RunningInventoryPenalty,
 )
-from SAiFE_gym.stochastic_processes.arrival_models import (  # noqa: E402
+from SAiFE_gym.stochastic_processes.arrival_models import (
     LiquidityKernelArrivalModel,
 )
-from SAiFE_gym.stochastic_processes.midprice_models import (  # noqa: E402
+from SAiFE_gym.stochastic_processes.midprice_models import (
     GeometricBrownianMotionMidpriceModel,
 )
-from SAiFE_gym.stochastic_processes.price_impact_models import (  # noqa: E402
+from SAiFE_gym.stochastic_processes.price_impact_models import (
     LiquidityDepthUniswapV3PriceImpact,
 )
-from SAiFE_gym.wrappers import StructuredMultiDiscreteVecEnv  # noqa: E402
+from SAiFE_gym.wrappers import StructuredMultiDiscreteVecEnv
 
 
 DEFAULT_EVALUATION_SEED = SEED + 100_000
@@ -143,16 +143,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--tau", type=int, default=50)
     parser.add_argument("--tick-stride", type=int, default=5)
     parser.add_argument("--alpha3", type=float, default=4000.0)
-    # LP capital. Fee income scales with pool volume, not with this, so raising
-    # it dilutes fees relative to the position's mark-to-market price noise.
-    # The previous 1e6 default made fee income negligible relative to PnL;
-    # 1e3 keeps the LP's capital scale close to the modeled trading volume.
     parser.add_argument("--initial-wealth", type=float, default=1_000.0)
     parser.add_argument(
         "--background-liquidity", type=float, default=30_000.0,
         help="Uniform background liquidity units per tick interval, excluding the LP position.",
     )
-    # Risk charge on raw token0 inventory per unit time.
     parser.add_argument("--inventory-phi", type=float, default=0.4)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument(
@@ -440,7 +435,6 @@ def make_fixed_env(
             else RunningInventoryPenalty(per_step_inventory_aversion=args.inventory_phi)
         ),
         initial_wealth=args.initial_wealth,
-        # Namespaces saved before this option existed used the legacy background.
         background_liquidity=getattr(args, "background_liquidity", DEFAULT_BACKGROUND_LIQUIDITY),
         num_trajectories=args.num_trajectories,
         seed=seed,
@@ -801,7 +795,6 @@ def train_and_save(
 ) -> tuple[PPO, Optional[VecNormalize]]:
     model, ppo_env, vec_normalize = build_ppo(env, args)
     if environment_seed is not None:
-        # PPO construction seeds the environment with its own training seed.
         ppo_env.seed(environment_seed)
     callback = ConvergenceEvaluationCallback(
         f"{label}_ppo",

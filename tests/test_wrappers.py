@@ -261,8 +261,8 @@ class TestStructuredMultiDiscreteVecEnv:
         wrapped = StructuredMultiDiscreteVecEnv(sb_env, tau=5)
 
         actions = np.array([
-            [5, 1, 0],   # center=0, half_width=2, rebalance
-            [10, 4, 1],  # center=5, half_width=5, hold
+            [5, 1, 0],
+            [10, 4, 1],
         ])
         mapped = wrapped.unscale(actions)
 
@@ -277,8 +277,8 @@ class TestStructuredMultiDiscreteVecEnv:
         wrapped = StructuredMultiDiscreteVecEnv(sb_env, tau=5, tick_stride=2)
 
         actions = np.array([
-            [2, 0, 0],  # center=-1, half_width=2, rebalance
-            [5, 2, 1],  # center=5, half_width=5, hold
+            [2, 0, 0],
+            [5, 2, 1],
         ])
         mapped = wrapped.unscale(actions)
 

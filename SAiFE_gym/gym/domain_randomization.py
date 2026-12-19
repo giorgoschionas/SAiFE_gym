@@ -265,8 +265,6 @@ class DomainRandomizedAMMEnvironment:
         if hasattr(arrival_model, "set_episode_baseline_intensity"):
             self._set_batched_arrival_rate(episode_rate)
         else:
-            # Compatibility for pre-episode-array custom arrival models in the
-            # shared-domain mode.
             arrival_model.current_state = episode_rate
 
     def _set_batched_arrival_rate(self, arrival_rate: np.ndarray) -> None:

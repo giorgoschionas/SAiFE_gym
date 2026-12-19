@@ -32,8 +32,6 @@ def cluster(tmp_path):
     scratch = tmp_path / "temporary files"
     scratch.mkdir()
 
-    # Capture Python invocation boundaries, arguments, cwd and runtime settings.
-    # The setup script's venv operation is simulated; pip never runs.
     fake_python = tmp_path / "python"
     fake_python.write_text(
         f"#!{sys.executable}\n"
@@ -119,7 +117,6 @@ def test_jobs_find_checkout_and_environment_without_modules(cluster, script, loc
     elif location == "working_directory":
         overrides = {"SLURM_SUBMIT_DIR": None, "SAIFE_VENV_DIR": "venv"}
 
-    # Slurm can execute a copy of the script outside the checkout.
     result, calls = run(script, overrides, cwd=project, staged=True)
     assert result.returncode == 0, result.stderr
     assert len(calls) == 1
@@ -263,7 +260,6 @@ def test_periodic_job_uses_allocated_processes_and_shared_output(cluster, script
     runner = "experiments/wider-positions-drivers/fine_volatility_sweep.py"
     (project / runner).parent.mkdir()
     (project / runner).touch()
-    # Emulate a cluster login profile that defines an unexported module function.
     profile = project / "shell_profile"
     profile.write_text('unset BASH_ENV\nmodule() { echo "$*" >> "$MODULE_CALLS"; }\n')
     result, calls = run(script, {

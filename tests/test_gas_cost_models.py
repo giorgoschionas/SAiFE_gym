@@ -74,7 +74,6 @@ def test_transition_moments_and_independent_trajectory_noise():
     model = make_model(num_trajectories=n, initial_cost=9.0, sigma=3.0, step_size=0.2)
     for _ in range(5):
         model.update(None, None, None)
-    # Compare the full one-time-unit distribution with the analytical OU law.
     expected_mean = 5.0 + 4.0 * np.exp(-2.0)
     expected_variance = 9.0 / 4.0 * (1.0 - np.exp(-4.0))
     samples = model.current_state[:, 0]

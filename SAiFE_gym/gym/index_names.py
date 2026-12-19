@@ -1,54 +1,41 @@
-# ============================================================================
-# Dict-based State Keys for Full Pool Representation
-# ============================================================================
-# Use these keys to access state components in the new Dict-based state structure
 PORTFOLIO_VALUE_KEY = 'portfolio_value'
 LP_ALPHA_KEY = 'lp_alpha'
-LP_TOKEN0_AMOUNT_KEY = 'lp_token0_amount'  # LP's absolute token0 holdings (risky-asset inventory) - shape: (num_trajectories,)
-POOL_SQRT_PRICE_KEY = 'sqrt_price'          # Current pool sqrt(price) - shape: (num_trajectories,)
-POOL_CURRENT_TICK_KEY = 'current_tick'      # Current tick index - shape: (num_trajectories,)
-POOL_LIQUIDITY_ARRAY_KEY = 'liquidity_array'  # Liquidity per tick - shape: (num_trajectories, num_ticks)
+LP_TOKEN0_AMOUNT_KEY = 'lp_token0_amount'
+POOL_SQRT_PRICE_KEY = 'sqrt_price'
+POOL_CURRENT_TICK_KEY = 'current_tick'
+POOL_LIQUIDITY_ARRAY_KEY = 'liquidity_array'
 
-FEES0_KEY = 'fees_0'  # Pool fees collected in token 0 per tick - shape: (num_trajectories, num_ticks)
-FEES1_KEY = 'fees_1'  # Pool fees collected in token 1 per tick - shape: (num_trajectories, num_ticks)
-
-
-# LP-specific state (agent's position)
-LP_LIQUIDITY_KEY = 'lp_liquidity'           # LP's position liquidity - shape: (num_trajectories,)
-LP_TICK_LOWER_KEY = 'lp_tick_lower'         # LP's position lower bound - shape: (num_trajectories,)
-LP_TICK_UPPER_KEY = 'lp_tick_upper'         # LP's position upper bound - shape: (num_trajectories,)
-
-# LP cumulative fee tracking (lifetime earnings, refreshed every step)
-LP_COLLECTED_FEES0_KEY = 'lp_collected_fees_0'  # Cumulative fees earned by LP in token 0 - shape: (num_trajectories,)
-LP_COLLECTED_FEES1_KEY = 'lp_collected_fees_1'  # Cumulative fees earned by LP in token 1 - shape: (num_trajectories,)
-
-# LP currently-unclaimed fees (accrued since last rebalance; reset at rebalance)
-LP_UNCLAIMED_FEES0_KEY = 'lp_unclaimed_fees_0'  # Unclaimed LP fees in token 0 - shape: (num_trajectories,)
-LP_UNCLAIMED_FEES1_KEY = 'lp_unclaimed_fees_1'  # Unclaimed LP fees in token 1 - shape: (num_trajectories,)
-
-# LP fee snapshots (recorded at position entry to exclude pre-entry fees)
-LP_FEE_SNAPSHOT0_KEY = 'lp_fee_snapshot_0'  # Gross LP fee0 at time of entry - shape: (num_trajectories,)
-LP_FEE_SNAPSHOT1_KEY = 'lp_fee_snapshot_1'  # Gross LP fee1 at time of entry - shape: (num_trajectories,)
-
-# Deployment flag: True once the LP has deployed at least once (never reset to False).
-# Distinguishes "never deployed" (use initial_wealth) from "bankrupt" (use 0).
-LP_EVER_DEPLOYED_KEY = 'lp_ever_deployed'   # shape: (num_trajectories,), dtype bool
+FEES0_KEY = 'fees_0'
+FEES1_KEY = 'fees_1'
 
 
-# Market state (external)
-ASSET_PRICE_KEY = 'midprice'            # External market price - shape: (num_trajectories,)
-TIME_KEY = 'time'                           # Current simulation time - shape: (num_trajectories,)
+LP_LIQUIDITY_KEY = 'lp_liquidity'
+LP_TICK_LOWER_KEY = 'lp_tick_lower'
+LP_TICK_UPPER_KEY = 'lp_tick_upper'
 
-# Rebalance cost and starting capital (exposed as observations)
-GAS_COST_KEY = 'gas_cost'               # Current rebalance cost in token1 units - shape: (num_trajectories,)
-INITIAL_WEALTH_KEY = 'initial_wealth'   # LP's starting wealth before first deployment - shape: (num_trajectories,)
+LP_COLLECTED_FEES0_KEY = 'lp_collected_fees_0'
+LP_COLLECTED_FEES1_KEY = 'lp_collected_fees_1'
 
-# Derived observation features (computed from state, not stored in state dict)
-MISPRICING_KEY      = 'mispricing'       # (asset_price - amm_price) / asset_price
-LP_LOWER_OFFSET_KEY = 'lp_lower_offset'  # current_tick - lp_tick_lower  (≥ 0 when in-range)
-LP_UPPER_OFFSET_KEY = 'lp_upper_offset'  # lp_tick_upper - current_tick   (≥ 0 when in-range)
+LP_UNCLAIMED_FEES0_KEY = 'lp_unclaimed_fees_0'
+LP_UNCLAIMED_FEES1_KEY = 'lp_unclaimed_fees_1'
 
-HAS_POSITION_KEY = 'has_position'              # 1.0 when LP liquidity is deployed, else 0.0
-PORTFOLIO_VALUE_RATIO_KEY = 'portfolio_value_ratio'  # portfolio_value / initial_wealth
-PENDING_FEE_SHARE_KEY = 'pending_fee_share'  # pending fee value / portfolio_value; 0 when portfolio_value is 0
-RELATIVE_GAS_COST_KEY = 'relative_gas_cost'  # portfolio_value / max(gas_cost, 1e-12)
+LP_FEE_SNAPSHOT0_KEY = 'lp_fee_snapshot_0'
+LP_FEE_SNAPSHOT1_KEY = 'lp_fee_snapshot_1'
+
+LP_EVER_DEPLOYED_KEY = 'lp_ever_deployed'
+
+
+ASSET_PRICE_KEY = 'midprice'
+TIME_KEY = 'time'
+
+GAS_COST_KEY = 'gas_cost'
+INITIAL_WEALTH_KEY = 'initial_wealth'
+
+MISPRICING_KEY      = 'mispricing'
+LP_LOWER_OFFSET_KEY = 'lp_lower_offset'
+LP_UPPER_OFFSET_KEY = 'lp_upper_offset'
+
+HAS_POSITION_KEY = 'has_position'
+PORTFOLIO_VALUE_RATIO_KEY = 'portfolio_value_ratio'
+PENDING_FEE_SHARE_KEY = 'pending_fee_share'
+RELATIVE_GAS_COST_KEY = 'relative_gas_cost'

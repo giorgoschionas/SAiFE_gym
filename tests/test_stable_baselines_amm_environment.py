@@ -45,10 +45,6 @@ from SAiFE_gym.stochastic_processes.arrival_models import PoissonArrivalModel
 from SAiFE_gym.stochastic_processes.midprice_models import BrownianMotionMidpriceModel
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 def create_test_amm_env(num_trajectories: int = 1, n_steps: int = 5, tau: int = 5) -> AMMEnvironment:
     step_size = 1.0 / n_steps
     midprice_model = BrownianMotionMidpriceModel(
@@ -96,10 +92,6 @@ def create_sb3_env(
     )
 
 
-# ---------------------------------------------------------------------------
-# TestReset
-# ---------------------------------------------------------------------------
-
 class TestReset:
     def test_default_obs_keys_order(self):
         assert DEFAULT_OBS_KEYS == [
@@ -132,15 +124,10 @@ class TestReset:
         assert obs.dtype == np.float32
 
 
-# ---------------------------------------------------------------------------
-# TestStepWait
-# ---------------------------------------------------------------------------
-
 class TestStepWait:
     def _step(self, env: StableBaselinesAMMEnvironment):
         env.reset()
         action = env.action_space.sample()
-        # action_space.sample() returns shape (3,); replicate for all trajectories
         actions = np.tile(action, (env.num_trajectories, 1))
         env.step_async(actions)
         return env.step_wait()
@@ -164,10 +151,6 @@ class TestStepWait:
         assert dones.shape == (num_traj,)
         assert dones.dtype == bool
 
-
-# ---------------------------------------------------------------------------
-# TestRawInfo
-# ---------------------------------------------------------------------------
 
 class TestRawInfo:
     INFO_KEYS = {"asset_price", "pool_price", "time", "action", "reward"}
@@ -203,10 +186,6 @@ class TestRawInfo:
         assert info["action"][0, 0] == -2.0
         assert info["reward"][0] != 99.0
 
-
-# ---------------------------------------------------------------------------
-# TestInfosList
-# ---------------------------------------------------------------------------
 
 class TestInfosList:
     def _get_infos(self, env: StableBaselinesAMMEnvironment):
@@ -250,10 +229,6 @@ class TestInfosList:
             np.testing.assert_allclose(info["reward"], rewards[i])
 
 
-# ---------------------------------------------------------------------------
-# TestAutoReset
-# ---------------------------------------------------------------------------
-
 class TestAutoReset:
     def _run_to_done(self, env: StableBaselinesAMMEnvironment):
         """Step until dones.all() is True, return final (obs, dones)."""
@@ -276,10 +251,6 @@ class TestAutoReset:
         obs, _ = self._run_to_done(env)
         assert obs.shape == (num_traj, len(DEFAULT_OBS_KEYS))
 
-
-# ---------------------------------------------------------------------------
-# TestTerminalObs
-# ---------------------------------------------------------------------------
 
 class TestTerminalObs:
     def _run_episode(self, env: StableBaselinesAMMEnvironment):
@@ -330,10 +301,6 @@ class TestTerminalObs:
         assert "terminal_observation" in final_infos[0]
 
 
-# ---------------------------------------------------------------------------
-# TestCustomObsKeys
-# ---------------------------------------------------------------------------
-
 class TestCustomObsKeys:
     def test_raw_gas_cost_remains_available(self):
         env = create_sb3_env(num_trajectories=3, obs_keys=[GAS_COST_KEY])
@@ -349,10 +316,6 @@ class TestCustomObsKeys:
         with pytest.raises(ValueError, match="array key"):
             create_sb3_env(num_trajectories=1, obs_keys=[FEES0_KEY])
 
-
-# ---------------------------------------------------------------------------
-# TestObservationFeatures
-# ---------------------------------------------------------------------------
 
 class TestObservationFeatures:
     def test_compute_sb3_observation_features(self):
@@ -401,7 +364,6 @@ class TestObservationFeatures:
         env = create_sb3_env(num_trajectories=num_trajectories)
         env.reset()
         state = env.env.state
-        # Cover both fee tokens, free/tiny gas, bankruptcy, and tiny positive wealth.
         state[PORTFOLIO_VALUE_KEY] = np.array([1000.0, 250.0, 400.0, 0.0, 0.0, 1e-14])[:num_trajectories]
         state[GAS_COST_KEY] = np.array([2.0, 0.0, 1e-15, 5.0, 0.0, 2.0])[:num_trajectories]
         state[ASSET_PRICE_KEY] = np.array([100.0, 10.0, 200.0, 100.0, 100.0, 100.0])[:num_trajectories]
@@ -439,10 +401,6 @@ class TestObservationFeatures:
             normalizer.close()
 
 
-# ---------------------------------------------------------------------------
-# TestMultiTrajectory
-# ---------------------------------------------------------------------------
-
 class TestMultiTrajectory:
     def test_four_trajectories_full_episode(self):
         num_traj = 4
@@ -461,10 +419,6 @@ class TestMultiTrajectory:
             assert len(infos) == num_traj
 
 
-# ---------------------------------------------------------------------------
-# TestSB3Integration
-# ---------------------------------------------------------------------------
-
 class TestSB3Integration:
     def test_ppo_instantiation(self):
         env = create_sb3_env(num_trajectories=1, n_steps=5)
@@ -475,12 +429,8 @@ class TestSB3Integration:
     def test_ppo_learn(self):
         env = create_sb3_env(num_trajectories=1, n_steps=5)
         model = PPO("MlpPolicy", env, n_steps=5, batch_size=5, verbose=0)
-        model.learn(total_timesteps=20)  # should not raise
+        model.learn(total_timesteps=20)
 
-
-# ---------------------------------------------------------------------------
-# TestVecEnvInterface
-# ---------------------------------------------------------------------------
 
 class TestVecEnvInterface:
     def test_num_envs(self):
@@ -547,10 +497,6 @@ class TestVecEnvInterface:
         assert isinstance(env.action_space, gymnasium.spaces.Box)
 
 
-# ---------------------------------------------------------------------------
-# TestRelativeObsKeys
-# ---------------------------------------------------------------------------
-
 class TestRelativeObsKeys:
     RAW_OFFSET_OBS_KEYS = [
         MISPRICING_KEY,
@@ -614,7 +560,6 @@ class TestRelativeObsKeys:
         env = create_sb3_env(num_trajectories=1, obs_keys=self.RAW_OFFSET_OBS_KEYS)
         env.reset()
 
-        # Step with action [lower_offset=-3, upper_offset=3]
         actions = np.array([[-3.0, 3.0, -1.0]], dtype=np.float32)
         env.step_async(actions)
         obs, _, _, _ = env.step_wait()
