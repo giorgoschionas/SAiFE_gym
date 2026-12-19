@@ -76,7 +76,6 @@ SAiFE_gym/
 │   ├── sbatch_domain_randomization_lp_smoke.sh
 │   ├── sbatch_train_domain_randomization_lp_agent_cpu.sh
 │   └── setup_env.sh
-├── skills/
 ├── tests/
 └── requirements.txt
 ```
