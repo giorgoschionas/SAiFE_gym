@@ -17,7 +17,7 @@ The associated paper was accepted at ICAIF'26 and it can be found at [https://ar
 ## Experiments
 
 - **Wider positions drivers**. Test the payoff of baseline LP agents payoffs across position widths as midprice volatility, background liquidity and CARA risk aversion change.
-- **Domain Randomization**. Train RL agents under uncertainty in midprice volatility and baseline arrival rate.
+- **[Domain randomization](experiments/domain_randomization_rl/README.md)**. Compare nominal and randomized PPO on matched markets. The transfer experiment tests whether observed price changes and order flow help agents adjust their ranges. It also includes fixed-policy checks and a saved-checkpoint comparison that require no training.
 
 ## Installation
 
@@ -62,15 +62,19 @@ SAiFE_gym/
 │   ├── helpers.py
 │   ├── domain_randomization_rl/
 │   │   ├── aggregate_domain_randomized_seed_sweep.py
+│   │   ├── check_market_response.py
 │   │   ├── evaluate_domain_randomization_lp_agents.py
 │   │   ├── evaluation_grid.py
 │   │   ├── fast_lp_evaluation.py
+│   │   ├── market_history.py
 │   │   ├── policy_behavior_diagnostics.py
+│   │   ├── transfer_report.py
 │   │   └── train_domain_randomization_lp_agent.py
 │   └── sweep_dense_exponential_width.py
 ├── hpc/
 │   ├── .env.example
 │   ├── README.md
+│   ├── run_domain_randomization_lp.sh
 │   ├── sbatch_aggregate_domain_randomized_seed_sweep.sh
 │   ├── sbatch_domain_randomization_lp_seed_sweep_cpu.sh
 │   ├── sbatch_domain_randomization_lp_smoke.sh

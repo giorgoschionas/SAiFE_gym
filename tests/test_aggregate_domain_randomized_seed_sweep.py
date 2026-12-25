@@ -400,6 +400,170 @@ def test_discovery_rejects_duplicate_training_seeds(tmp_path):
         discover_seed_runs(tmp_path)
 
 
+def test_paired_transfer_reduces_cells_before_pairing_and_bootstraps_seeds(tmp_path):
+    for i, seed in enumerate([43, 44]):
+        _write_seed_run(
+            tmp_path, f"seed_{seed}", seed, i, evaluation_grid_version=2,
+            grid_axes={"nominal_sigma": .055, "nominal_arrival_rate": 125., "nominal_gas_cost": 2.},
+        )
+    output = aggregate_seed_sweep(parse_args(["--input-dir", str(tmp_path)]))
+    rows = {
+        (row["scope"], row["metric"]): row
+        for row in _read_csv(output / "training_seed_transfer_summary.csv")
+    }
+    nominal = rows["nominal", "mean_reward"]
+    assert float(nominal["mean_gap"]) == 2.5
+    assert ("in_support_non_nominal", "mean_reward") not in rows
+    assert ("nominal", "reward_change_from_nominal") not in rows
+    outside = rows["out_of_support", "mean_reward"]
+    assert int(outside["n_regimes"]) == 3
+    assert int(outside["n_training_seeds"]) == int(outside["seeds_positive"]) == 2
+    assert float(outside["mean_gap"]) == pytest.approx((2.5 + 1.5 + 1.) / 3)
+    assert float(outside["periodic_mean"]) == pytest.approx((-9. + 2. - 4.) / 3)
+    assert float(outside["cash_mean"]) == 0
+    assert float(outside["gap_ci_lower"]) == pytest.approx(4 / 3)
+    assert float(outside["gap_ci_upper"]) == pytest.approx(2.)
+    change = rows["out_of_support", "reward_change_from_nominal"]
+    assert float(change["mean_gap"]) == pytest.approx(5 / 3 - 2.5)
+    assert int(change["seeds_negative"]) == 2
+    assert float(change["gap_ci_lower"]) == pytest.approx(-1.)
+    assert float(change["gap_ci_upper"]) == pytest.approx(-2 / 3)
+    assert float(rows["out_of_support", "worst_regime_reward"]["mean_gap"]) == 2.5
+    assert int(rows["out_of_support", "mean_inventory_penalty"]["seeds_tied"]) == 2
+    report = (output / "training_seed_report.md").read_text()
+    assert outside["interval_scope"] == "descriptive_only"
+    assert "Legacy seeds" in report and "descriptive only" in report
+    assert "equivalent to +0.83 gas charges per path" in report
+    assert "| All outside markets | 3 | -3.67 | 0.00 |" in report
+
+
+def test_overlapping_original_grids_keep_both_results_and_one_nominal_reference(tmp_path):
+    for index, seed in enumerate([43, 44]):
+        _write_seed_run(tmp_path, f"seed_{seed}", seed, index, grid_axes={
+            "nominal_sigma": .055, "nominal_arrival_rate": 125.,
+            "eval_stress_sigma_values": [.055, .10], "eval_stress_arrival_rate_values": [125.],
+        })
+    output = aggregate_seed_sweep(parse_args(["--input-dir", str(tmp_path)]))
+    rows = {(r["scope"], r["metric"]): r for r in _read_csv(output / "training_seed_transfer_summary.csv")}
+    assert int(rows["nominal", "mean_reward"]["n_regimes"]) == 1
+    assert float(rows["stress", "reward_change_from_nominal"]["mean_gap"]) == -1.5
+    assert ("out_of_support", "mean_reward") not in rows
+    report = (output / "training_seed_report.md").read_text()
+    assert "+2.50 / +1.00" in report and "Joint stress" not in report
+
+
+def test_market_response_contrasts_match_in_range_endpoints_before_bootstrapping(tmp_path):
+    for index, seed in enumerate((43, 44)):
+        run = _write_seed_run(tmp_path, f"seed_{seed}", seed, index, evaluation_grid_version=2,
+                              grid_axes=MULTI_GRID_AXES)
+        path = run / "evaluation_grid.csv"
+        rows = _read_csv(path)
+        for row in rows:
+            if row["evaluation_set"] != "in_distribution":
+                row["mean_active_range_width_ticks"] = 888
+                continue
+            randomized = row["policy"] == "domain_randomized_ppo"
+            # The common seed effect and changes along the other axis cancel.
+            width = 20 + index * 70
+            if float(row["sigma"]) > 0:
+                width += 15 if randomized else 5
+            if float(row["arrival_rate"]) == 125:
+                width -= 6 if randomized else 3
+            if row["policy"].endswith("_ppo"):
+                row["mean_active_range_width_ticks"] = width
+        _write_csv(path, rows)
+    output = aggregate_seed_sweep(parse_args(["--input-dir", str(tmp_path)]))
+    rows = {
+        r["scope"]: r for r in _read_csv(output / "training_seed_transfer_summary.csv")
+        if r["metric"] == "mean_active_width_ticks"
+    }
+    for scope, expected in (("sigma_high_minus_low", 10), ("arrival_rate_high_minus_low", -3)):
+        assert int(rows[scope]["n_regimes"]) == 4
+        for key in ("mean_gap", "gap_ci_lower", "gap_ci_upper"):
+            assert float(rows[scope][key]) == expected
+    report = (output / "training_seed_report.md").read_text()
+    assert "| Volatility 0 → 0.055 | Active width in ticks | +5.000 | +15.000 | +10.000 |" in report
+    assert "| Arrivals 100 → 125 | Active width in ticks | -3.000 | -6.000 | -3.000 |" in report
+
+
+def _write_control_run(root, seed, index, mode):
+    run = _write_seed_run(
+        root, f"seed_{seed}", seed, index, evaluation_grid_version=2,
+        grid_axes={
+            **MULTI_GRID_AXES, "nominal_sigma": .055, "nominal_arrival_rate": 125.,
+            "action_probe_version": 1, "max_agent_decisions_per_episode": 10,
+            "observation_mode": mode, "seed_protocol": "paired",
+        },
+    )
+    path = run / "evaluation_grid.csv"
+    rows = _read_csv(path)
+    for row in rows:
+        ppo = row["policy"].endswith("_ppo")
+        row.update({
+            "same_state_action_disagreement_fraction": .65 if ppo else "",
+            "same_state_hold_disagreement_fraction": .2 if ppo else "",
+            "agent_hold_decision_fraction": .25 if ppo else "",
+            "history_action_change_fraction": .4 if ppo and mode == "market_history" else "",
+        })
+    _write_csv(path, rows)
+    return run
+
+
+def test_snapshot_interaction_uses_same_seed_and_propagates_probe_metrics(tmp_path):
+    for i, seed in enumerate((43, 44, 45)):
+        _write_control_run(tmp_path / "history", seed, i + 1, "market_history")
+        _write_control_run(tmp_path / "control", seed, i, "snapshot")
+    output = aggregate_seed_sweep(parse_args([
+        "--input-dir", str(tmp_path / "history"), "--snapshot-input-dir", str(tmp_path / "control"),
+        "--bootstrap-resamples", "50",
+    ]))
+    rows = {
+        (row["scope"], row["metric"]): row
+        for row in _read_csv(output / "training_seed_transfer_summary.csv")
+    }
+    row = rows["in_support_non_nominal", "mean_reward"]
+    assert int(row["n_regimes"]) == 3
+    assert float(row["snapshot_gap"]) == 3
+    assert float(row["snapshot_domain_randomized_mean"]) - float(row["snapshot_nominal_mean"]) == 3
+    assert float(row["mean_gap"]) == 4
+    for field in ("history_minus_snapshot_gap", "interaction_ci_lower", "interaction_ci_upper"):
+        assert float(row[field]) == 1
+    row = rows["out_of_support", "history_action_change_fraction"]
+    assert float(row["domain_randomized_mean"]) == pytest.approx(.4)
+    assert row["periodic_mean"] == row["cash_mean"] == ""
+    assert row["history_minus_snapshot_gap"] == ""
+    behavior = _read_csv(output / "training_seed_behavior_summary.csv")
+    probes = [r for r in behavior if r["diagnostic"] == "same_state_action_disagreement_fraction"]
+    assert len(probes) == 32
+    assert all(float(r["mean_across_training_seeds"]) == pytest.approx(.65) for r in probes)
+    report = (output / "training_seed_report.md").read_text()
+    assert row["interval_scope"] == "fixed_evaluation_paths"
+    assert "Legacy seeds" not in report
+    assert "| Other in-range markets | 3 |" in report
+    assert "65.0% of nominal-policy states" in report
+    assert "| Nominal point | +3.00 | +4.00 | +1.00 | [+1.00, +1.00] |" in report
+
+
+@pytest.mark.parametrize("problem", ["seed", "different_settings", "invalid_probe"])
+def test_snapshot_control_rejects_unmatched_sweeps_before_writing(tmp_path, problem):
+    for i, seed in enumerate((43, 44)):
+        _write_control_run(tmp_path / "history", seed, i, "market_history")
+        run = _write_control_run(tmp_path / "control", seed + int(problem == "seed"), i, "snapshot")
+        if problem == "different_settings":
+            config = json.loads((run / "config.json").read_text())
+            (run / "config.json").write_text(json.dumps({**config, "tau": 123}))
+        if problem == "invalid_probe":
+            path = run / "evaluation_grid.csv"
+            rows = _read_csv(path)
+            rows[0]["same_state_hold_disagreement_fraction"] = "0.9"
+            _write_csv(path, rows)
+    with pytest.raises(ValueError, match="same training seeds|must match|hold disagreements"):
+        aggregate_seed_sweep(parse_args([
+            "--input-dir", str(tmp_path / "history"), "--snapshot-input-dir", str(tmp_path / "control"),
+        ]))
+    assert not (tmp_path / "history" / "aggregate").exists()
+
+
 def test_discovery_rejects_inconsistent_evaluation_seed(tmp_path):
     _write_seed_run(tmp_path, "seed_43", 43, 0)
     _write_seed_run(

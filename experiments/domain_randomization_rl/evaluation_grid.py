@@ -13,12 +13,25 @@ from typing import Literal
 
 
 EVALUATION_GRID_VERSION = 2
+EPISODES_PER_REGIME = 1000
 EvaluationSet = Literal[
     "in_distribution", "sigma_only_stress", "arrival_only_stress", "stress",
 ]
 EVALUATION_SETS: tuple[EvaluationSet, ...] = (
     "in_distribution", "sigma_only_stress", "arrival_only_stress", "stress",
 )
+
+
+def episode_seed_stride(config: Mapping) -> int:
+    """Reserve separate component seeds (midprice, arrivals, impact, order, gas)."""
+    protocol = config.get("seed_protocol", "legacy")
+    if protocol not in ("legacy", "paired"):
+        raise ValueError(f"unsupported seed_protocol: {protocol!r}")
+    return 10 if protocol == "paired" else 1
+
+
+def regime_seed_offset(config: Mapping, index: int) -> int:
+    return index * EPISODES_PER_REGIME * episode_seed_stride(config)
 
 
 def _numeric_values(config: Mapping, name: str) -> list[float]:

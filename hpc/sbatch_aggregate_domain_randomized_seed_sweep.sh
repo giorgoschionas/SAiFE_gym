@@ -53,8 +53,13 @@ echo "Aggregating training-seed runs under: $INPUT_DIR"
 echo "Bootstrap: resamples=$BOOTSTRAP_RESAMPLES seed=$BOOTSTRAP_SEED confidence=$CONFIDENCE_LEVEL"
 echo "Output dir: $OUTPUT_DIR"
 
+control=()
+if [[ -n "${SNAPSHOT_INPUT_DIR:-}" ]]; then
+  control=(--snapshot-input-dir "$SNAPSHOT_INPUT_DIR")
+fi
 python -u experiments/domain_randomization_rl/aggregate_domain_randomized_seed_sweep.py \
   --input-dir "$INPUT_DIR" \
+  "${control[@]}" \
   --output-dir "$OUTPUT_DIR" \
   --bootstrap-resamples "$BOOTSTRAP_RESAMPLES" \
   --bootstrap-seed "$BOOTSTRAP_SEED" \

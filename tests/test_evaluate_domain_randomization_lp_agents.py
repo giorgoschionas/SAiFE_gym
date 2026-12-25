@@ -115,6 +115,14 @@ def test_periodic_is_not_duplicated_across_training_seeds(run_dir, tmp_path):
     assert len(evaluation.build_jobs(cli)[1]) == 20
 
 
+@pytest.mark.parametrize("policies", [["periodic_rebalance"], ["nominal_ppo"]])
+def test_history_ablation_requires_matching_ppo_input_before_creating_jobs(run_dir, tmp_path, policies):
+    cli = options(run_dir, tmp_path, "--policies", *policies, "--ablate-history")
+    with pytest.raises(ValueError, match="market_history PPO"):
+        evaluation.build_jobs(cli)
+    assert not cli.output_dir.exists()
+
+
 def test_saved_normalization_is_required_for_ppo(run_dir, tmp_path):
     (run_dir / "nominal_ppo.zip").touch()
     with pytest.raises(FileNotFoundError, match="nominal_vecnormalize"):
@@ -130,7 +138,8 @@ def test_uncertainty_resamples_episodes_and_pools_within_episode_variance():
             "sigma", "arrival_rate", "n_steps", "decision_stride", "periodic_rebalance_every",
             "regime_seed", "episode_offset", "num_trajectories",
         ], 1))
-        row.update(n_evaluation_paths=100, evaluation_path_std_running_inventory_objective=2.)
+        row.update(episode_seed=10 * len(rows), n_evaluation_paths=100,
+                   evaluation_path_std_running_inventory_objective=2.)
         rows.append(row)
     summary = evaluation.summarize_episodes(rows, 20000, 42)
     assert summary[evaluation.REWARD] == 4.
@@ -160,6 +169,8 @@ def test_real_evaluation_only_smoke_preserves_source_and_observes_arrivals(run_d
     import csv
     with (tmp_path / "output/evaluation_summary.csv").open() as handle:
         row = next(csv.DictReader(handle))
+    assert row["n_episodes"] == "2"
+    assert row["n_independent_episodes"] == row[evaluation.REWARD + "_ci_lower"] == ""
     assert float(row["mean_rebalances_after_deployment_per_path"]) == 4.
     assert float(row["mean_gas_spend_per_path"]) == 8.
     assert float(row["mean_intensity_times_dt"]) >= 100.

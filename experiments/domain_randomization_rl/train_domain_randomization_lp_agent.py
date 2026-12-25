@@ -1,9 +1,8 @@
 """
 Train nominal and domain-randomized PPO LP agents.
 
-This script is intended for HPC runs. Use --smoke-test for a tiny local
-end-to-end check that exercises model construction, learning, saving, and
-held-out evaluation without running a real experiment.
+Both full runs and --smoke-test perform learning. Use the Slurm launchers
+for these runs.
 """
 
 import argparse
@@ -34,10 +33,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from experiments.domain_randomization_rl.evaluation_grid import (
+    EPISODES_PER_REGIME,
     EVALUATION_GRID_VERSION,
     EVALUATION_SETS,
     EvaluationSet,
     configured_evaluation_grid,
+    episode_seed_stride,
+    regime_seed_offset,
+)
+from experiments.domain_randomization_rl.market_history import (
+    HISTORY_FEATURES,
+    MarketHistory,
+    MarketHistoryVecEnv,
 )
 from experiments.helpers import (
     FEE_TIER,
@@ -48,6 +55,8 @@ from experiments.helpers import (
     wrap_env,
 )
 from experiments.domain_randomization_rl.policy_behavior_diagnostics import (
+    ACTION_PROBE_COLUMNS,
+    ActionProbe,
     BEHAVIOR_DIAGNOSTIC_COLUMNS,
     BEHAVIOR_DIAGNOSTICS_SCHEMA_VERSION,
     PolicyBehaviorAccumulator,
@@ -58,6 +67,7 @@ from SAiFE_gym.agents.BaselineAgents import PeriodicRebalanceAgent
 from SAiFE_gym.gym.AMMEnvironment import AMMEnvironment
 from SAiFE_gym.gym.ModelDynamics import UniswapV3ModelDynamics
 from SAiFE_gym.gym.StableBaselinesAMMEnvironment import (
+    DEFAULT_OBS_KEYS,
     StableBaselinesAMMEnvironment,
 )
 from SAiFE_gym.gym.domain_randomization import (
@@ -119,8 +129,15 @@ def constant_trade_size_sampler(trade_notional: float):
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    profile_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    profile_parser.add_argument(
+        "--profile", choices=("original", "transfer"), default="original",
+        help="Choose experiment defaults before applying explicit command-line overrides.",
+    )
+    profile, _ = profile_parser.parse_known_args(argv)
     parser = argparse.ArgumentParser(
-        description="Train and evaluate domain-randomized LP PPO."
+        description="Train and evaluate domain-randomized LP PPO.",
+        parents=[profile_parser], allow_abbrev=False,
     )
     parser.add_argument(
         "--output-dir",
@@ -151,6 +168,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--inventory-phi", type=float, default=0.4)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument(
+        "--seed-protocol", choices=("legacy", "paired"), default="legacy",
+        help="Pair training market shocks and separate component, validation and test streams.",
+    )
+    parser.add_argument(
         "--evaluation-seed",
         type=int,
         default=DEFAULT_EVALUATION_SEED,
@@ -165,8 +186,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         type=int,
         default=10,
         help=(
-            "Evaluate the current deterministic policy every N PPO rollouts "
-            "on a fixed nominal validation regime; set to 0 to disable."
+            "Evaluate the deterministic policy every N PPO rollouts on the "
+            "profile's validation markets. Set to 0 to disable."
         ),
     )
     parser.add_argument(
@@ -178,6 +199,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--learning-rate", type=float, default=3e-4)
     parser.add_argument("--periodic-rebalance-every", type=int, default=100)
     parser.add_argument("--periodic-width", type=int, default=50)
+    parser.add_argument(
+        "--observation-mode", choices=("snapshot", "market_history"), default="snapshot",
+        help="Give both PPO policies the standard snapshot or append causal volatility and flow.",
+    )
     parser.add_argument("--no-normalise-obs", dest="normalise_obs", action="store_false")
     parser.set_defaults(normalise_obs=True)
 
@@ -190,12 +215,16 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--train-arrival-rate-range", nargs=2, type=float, default=(200.0, 400.0)
     )
     parser.add_argument(
+        "--domain-sampling", choices=("iid", "stratified"), default="iid",
+        help="Use independent uniform draws or spread each batch over equal-area market cells.",
+    )
+    parser.add_argument(
         "--train-domains-per-reset",
         type=int,
         default=None,
         help=(
             "Number of balanced episode domains assigned across training "
-            "trajectories (default: 10, capped at num-trajectories)."
+            "trajectories (original: up to 10, transfer: one per trajectory)."
         ),
     )
     parser.add_argument("--arrival-alpha2", type=float, default=0.0)
@@ -241,6 +270,17 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Run a tiny end-to-end check instead of an HPC-sized experiment.",
     )
+    if profile.profile == "transfer":
+        parser.set_defaults(
+            output_dir="experiments/results/domain_randomized_ppo/transfer",
+            observation_mode="market_history", seed_protocol="paired",
+            domain_sampling="stratified", tau=150, tick_stride=25,
+            nominal_sigma=.04, nominal_arrival_rate=300.,
+            train_sigma_range=(.01, .07), train_arrival_rate_range=(150., 450.),
+            eval_in_distribution_sigma_values=[.015, .04, .065],
+            eval_in_distribution_arrival_rate_values=[175., 300., 425.],
+            eval_stress_sigma_values=[.005, .08], eval_stress_arrival_rate_values=[100., 500.],
+        )
     return parser.parse_args(argv)
 
 
@@ -248,14 +288,15 @@ def apply_smoke_overrides(args: argparse.Namespace) -> None:
     if not args.smoke_test:
         return
 
-    args.total_timesteps = 2 * args.decision_stride
-    args.num_trajectories = 2
-    args.n_steps = args.decision_stride
+    transfer = args.profile == "transfer"
+    args.num_trajectories = 4 if transfer else 2
+    args.n_steps = args.decision_stride * (2 if transfer else 1)
+    args.total_timesteps = args.num_trajectories * args.n_steps
     args.n_eval_episodes = 1
-    args.eval_in_distribution_sigma_values = [0.030]
-    args.eval_in_distribution_arrival_rate_values = [300.0]
-    args.eval_stress_sigma_values = [0.08]
-    args.eval_stress_arrival_rate_values = [450.0]
+    args.eval_in_distribution_sigma_values = [args.nominal_sigma]
+    args.eval_in_distribution_arrival_rate_values = [args.nominal_arrival_rate]
+    args.eval_stress_sigma_values = [args.eval_stress_sigma_values[-1]]
+    args.eval_stress_arrival_rate_values = [args.eval_stress_arrival_rate_values[-1]]
 
 
 def validate_and_derive_decision_timing(args: argparse.Namespace) -> None:
@@ -317,7 +358,9 @@ def resolve_train_domains_per_reset(args: argparse.Namespace) -> int:
     """Resolve and validate the randomized environment's domain batch size."""
     num_domains = getattr(args, "train_domains_per_reset", None)
     if num_domains is None:
-        num_domains = min(DEFAULT_TRAIN_DOMAINS_PER_RESET, args.num_trajectories)
+        num_domains = args.num_trajectories
+        if args.profile != "transfer":
+            num_domains = min(DEFAULT_TRAIN_DOMAINS_PER_RESET, num_domains)
     if isinstance(num_domains, bool) or not isinstance(
         num_domains, (int, np.integer)
     ):
@@ -361,13 +404,55 @@ def validate_evaluation_configuration(args: argparse.Namespace) -> None:
         raise ValueError("evaluation_seed must be an integer")
     if args.evaluation_seed < 0:
         raise ValueError("evaluation_seed must be non-negative")
+    if args.seed_protocol == "paired":
+        if not 0 <= args.seed < 2**32 or args.evaluation_seed >= 2**32:
+            raise ValueError("paired training and evaluation seeds must be unsigned 32-bit integers")
+        if max(args.n_eval_episodes, args.convergence_n_eval_episodes) > EPISODES_PER_REGIME:
+            raise ValueError(f"use at most {EPISODES_PER_REGIME} episodes per regime")
+    if args.observation_mode == "market_history":
+        for name in ("nominal_sigma", "nominal_arrival_rate"):
+            value = getattr(args, name)
+            if not np.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and non-negative")
 
     configured_evaluation_grid(vars(args), version=EVALUATION_GRID_VERSION)
 
 
 def evaluation_regime_seed(args: argparse.Namespace, regime_index: int) -> int:
     """Return a deterministic regime seed independent of PPO training."""
-    return int(args.evaluation_seed + regime_index * 1_000)
+    return int(args.evaluation_seed + regime_seed_offset(vars(args), regime_index))
+
+
+def validation_seed(args: argparse.Namespace) -> int:
+    if args.seed_protocol == "paired" or args.profile == "transfer":
+        return evaluation_regime_seed(args, len(evaluation_regimes(args)))
+    return args.evaluation_seed
+
+
+def validation_markets(args: argparse.Namespace) -> list[tuple[str, DomainParameters, int]]:
+    """Keep the in-range monitoring panel separate from the final evaluation."""
+    markets = [("nominal", DomainParameters(args.nominal_sigma, args.nominal_arrival_rate))]
+    if args.profile == "transfer":
+        sigma_low, sigma_high = args.train_sigma_range
+        rate_low, rate_high = args.train_arrival_rate_range
+        for name, fraction in (("low_volatility_high_flow", .25), ("high_volatility_low_flow", .75)):
+            params = DomainParameters(
+                sigma_low + fraction * (sigma_high - sigma_low),
+                rate_high - fraction * (rate_high - rate_low),
+            )
+            if all(params != previous for _, previous in markets):
+                markets.append((name, params))
+    start = validation_seed(args)
+    return [(name, params, start + regime_seed_offset(vars(args), i))
+            for i, (name, params) in enumerate(markets)]
+
+
+def training_market_seed(args: argparse.Namespace, *, randomized: bool) -> int:
+    if args.seed_protocol == "paired":
+        # Reserve a high block for training, beyond the evaluation grid and
+        # standalone evaluator's hashed cells. NumPy accepts wide integer seeds.
+        return 2**36 + 10 * args.seed
+    return args.seed if randomized else args.seed + 20_000
 
 
 def make_fixed_env(
@@ -444,24 +529,26 @@ def make_fixed_env(
 def make_domain_randomized_env(args: argparse.Namespace):
     """Build the PPO training environment with episode-level randomization."""
     num_domains = resolve_train_domains_per_reset(args)
+    market_seed = training_market_seed(args, randomized=True)
     base_env = make_fixed_env(
         args,
         DomainParameters(
             sigma=args.nominal_sigma,
             arrival_rate=args.nominal_arrival_rate,
         ),
-        seed=args.seed,
+        seed=market_seed,
     )
     config = UniformDomainRandomizationConfig(
         sigma_range=tuple(args.train_sigma_range),
         arrival_rate_range=tuple(args.train_arrival_rate_range),
+        sampling=args.domain_sampling,
     )
     return DomainRandomizedAMMEnvironment(
         base_env,
         config,
-        seed=args.seed,
+        seed=market_seed,
         num_domains=num_domains,
-        domain_seed_offset=DEFAULT_DOMAIN_RANDOMIZATION_SEED_OFFSET,
+        domain_seed_offset=5 if args.seed_protocol == "paired" else DEFAULT_DOMAIN_RANDOMIZATION_SEED_OFFSET,
     )
 
 
@@ -648,14 +735,39 @@ def zero_agent_decision_diagnostics(args: argparse.Namespace) -> dict[str, float
         "agent_rebalance_decision_fraction": "",
         "mean_agent_rebalances_after_deployment_per_path": "",
         "mean_agent_selected_range_width_ticks": "",
+        **dict.fromkeys(ACTION_PROBE_COLUMNS, ""),
     }
 
 
-def build_ppo(env, args: argparse.Namespace) -> tuple[PPO, object, Optional[VecNormalize]]:
+def policy_observation_keys(args: argparse.Namespace) -> list[str]:
+    mode = getattr(args, "observation_mode", "snapshot")
+    if mode == "snapshot":
+        return list(DEFAULT_OBS_KEYS)
+    if mode == "market_history":
+        return [*DEFAULT_OBS_KEYS, *HISTORY_FEATURES]
+    raise ValueError(f"unsupported observation_mode: {mode!r}")
+
+
+def policy_market(env, args: argparse.Namespace):
+    if getattr(args, "observation_mode", "snapshot") == "market_history":
+        return MarketHistory(env, args.nominal_sigma, args.nominal_arrival_rate)
+    return env
+
+
+def build_policy_env(env, args: argparse.Namespace):
+    """Build the decision interface independently of constructing or fitting PPO."""
+    env = policy_market(env, args)
     vec_env = wrap_env(env, normalise_obs=args.normalise_obs)
     vec_normalize = vec_env if isinstance(vec_env, VecNormalize) else None
     decision_env = DecisionStrideVecEnv(vec_env, args.decision_stride)
+    if isinstance(env, MarketHistory):
+        decision_env = MarketHistoryVecEnv(decision_env, env)
     ppo_env = StructuredMultiDiscreteVecEnv(decision_env, args.tau, args.tick_stride)
+    return ppo_env, vec_normalize
+
+
+def build_ppo(env, args: argparse.Namespace) -> tuple[PPO, object, Optional[VecNormalize]]:
+    ppo_env, vec_normalize = build_policy_env(env, args)
     rollout_size = ppo_rollout_steps(args) * args.num_trajectories
     batch_size = min(max(64, rollout_size // 16), rollout_size)
     policy_kwargs = dict(net_arch=dict(pi=[256, 256], vf=[256, 256]))
@@ -676,8 +788,26 @@ def build_ppo(env, args: argparse.Namespace) -> tuple[PPO, object, Optional[VecN
     return model, ppo_env, vec_normalize
 
 
+def rollout_domain_summary(dynamics) -> dict:
+    """Read the actual episode parameters, including repeated domain assignments."""
+    sigma = dynamics.midprice_model.episode_volatility[:, 0]
+    arrival = dynamics.arrival_model.episode_baseline_intensity[:, 0]
+    pairs = np.column_stack((sigma, arrival))
+    return {
+        "midprice_seed": dynamics.midprice_model.seed_,
+        "arrival_seed": dynamics.arrival_model.seed_,
+        "num_trajectories": len(pairs),
+        "unique_domains": len(np.unique(pairs, axis=0)),
+        **{
+            f"{name}_{stat}": float(reduce(values))
+            for name, values in (("sigma", sigma), ("arrival_rate", arrival))
+            for stat, reduce in (("min", np.min), ("mean", np.mean), ("max", np.max), ("std", np.std))
+        },
+    }
+
+
 class ConvergenceEvaluationCallback(BaseCallback):
-    """Append fixed-regime policy evaluations during PPO training."""
+    """Record market exposure and periodic fixed-regime evaluations."""
 
     def __init__(
         self,
@@ -702,40 +832,51 @@ class ConvergenceEvaluationCallback(BaseCallback):
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         self._fieldnames = None
 
+    def _on_rollout_start(self) -> None:
+        # Each rollout spans one episode. At rollout end SB3 has already
+        # sampled the next markets, including an unused final reset.
+        dynamics = self.training_env.get_attr("model_dynamics", indices=0)[0]
+        row = {
+            "policy": self.policy_name,
+            "rollout": self.rollouts_completed + 1,
+            **rollout_domain_summary(dynamics),
+        }
+        path = self.output_path.parent / "training_domains.csv"
+        with path.open("a", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(row))
+            if handle.tell() == 0:
+                writer.writeheader()
+            writer.writerow(row)
+
     def _on_step(self) -> bool:
         return True
 
     def _on_rollout_end(self) -> None:
         frequency = self.args.convergence_eval_every_rollouts
-        if frequency == 0:
-            return
-
         self.rollouts_completed += 1
-        if self.rollouts_completed % frequency != 0:
-            return
+        if frequency and self.rollouts_completed % frequency == 0:
+            self.record_validation(final=False)
 
+    def record_validation(self, *, final: bool) -> None:
+        if not self.args.convergence_eval_every_rollouts:
+            return
         eval_args = argparse.Namespace(**vars(self.args))
         eval_args.n_eval_episodes = self.args.convergence_n_eval_episodes
-        params = DomainParameters(
-            sigma=self.args.nominal_sigma,
-            arrival_rate=self.args.nominal_arrival_rate,
-        )
-        row = evaluate_ppo(
-            self.policy_name,
-            self.model,
-            self.vec_normalize,
-            params,
-            "convergence_validation",
-            eval_args,
-            regime_seed=self.args.evaluation_seed,
-        )
-        row = {
-            "num_timesteps": int(self.num_timesteps * self.args.decision_stride),
-            "num_decision_timesteps": int(self.num_timesteps),
-            "rollouts_completed": int(self.rollouts_completed),
-            **row,
-        }
-        self._append_row(row)
+        for name, params, seed in validation_markets(eval_args):
+            row = evaluate_ppo(
+                self.policy_name, self.model, self.vec_normalize, params,
+                "convergence_validation_final" if final else "convergence_validation",
+                eval_args, regime_seed=seed,
+            )
+            self._append_row({
+                "num_timesteps": int(self.model.num_timesteps * self.args.decision_stride),
+                "num_decision_timesteps": int(self.model.num_timesteps),
+                "rollouts_completed": self.rollouts_completed,
+                "updates_completed": self.rollouts_completed - int(not final),
+                "validation_market": name,
+                "regime_seed": seed,
+                **row,
+            })
 
     def _append_row(self, row: dict) -> None:
         if self._fieldnames is None:
@@ -749,40 +890,6 @@ class ConvergenceEvaluationCallback(BaseCallback):
             if write_header:
                 writer.writeheader()
             writer.writerow(row)
-
-
-def append_final_convergence_evaluation(
-    callback: ConvergenceEvaluationCallback,
-    model: PPO,
-    vec_normalize: Optional[VecNormalize],
-    args: argparse.Namespace,
-) -> None:
-    """Append a validation row for the final post-update policy."""
-    if args.convergence_eval_every_rollouts == 0:
-        return
-
-    eval_args = argparse.Namespace(**vars(args))
-    eval_args.n_eval_episodes = args.convergence_n_eval_episodes
-    params = DomainParameters(
-        sigma=args.nominal_sigma,
-        arrival_rate=args.nominal_arrival_rate,
-    )
-    row = evaluate_ppo(
-        callback.policy_name,
-        model,
-        vec_normalize,
-        params,
-        "convergence_validation_final",
-        eval_args,
-        regime_seed=args.evaluation_seed,
-    )
-    row = {
-        "num_timesteps": int(model.num_timesteps * args.decision_stride),
-        "num_decision_timesteps": int(model.num_timesteps),
-        "rollouts_completed": int(callback.rollouts_completed),
-        **row,
-    }
-    callback._append_row(row)
 
 
 def train_and_save(
@@ -803,7 +910,7 @@ def train_and_save(
         run_dir / f"{label}_convergence.csv",
     )
     model.learn(total_timesteps=ppo_total_timesteps(args), callback=callback)
-    append_final_convergence_evaluation(callback, model, vec_normalize, args)
+    callback.record_validation(final=True)
 
     model.save(str(run_dir / f"{label}_ppo"))
     if vec_normalize is not None:
@@ -823,16 +930,22 @@ def evaluate_ppo(
     regime_seed: int,
     *,
     env_factory: Optional[Callable] = None,
+    peer: Optional[tuple[PPO, Optional[VecNormalize]]] = None,
+    neutral_history: bool = False,
 ) -> dict:
+    if neutral_history and args.observation_mode != "market_history":
+        raise ValueError("neutral history requires a market_history policy")
     objective_values = []
     behavior = PolicyBehaviorAccumulator()
+    probe = ActionProbe()
     decision_behavior = AgentDecisionAccumulator(
         args.decision_stride,
         max_agent_decisions_per_episode(args),
     )
     for episode_idx in range(args.n_eval_episodes):
-        episode_seed = regime_seed + episode_idx
+        episode_seed = regime_seed + episode_idx * episode_seed_stride(vars(args))
         env = (env_factory or make_fixed_env)(args, params, seed=episode_seed)
+        env = policy_market(env, args)
         sb3_env = StableBaselinesAMMEnvironment(env)
         action_wrapper = StructuredMultiDiscreteVecEnv(
             sb3_env,
@@ -849,9 +962,23 @@ def evaluate_ppo(
             if step_idx % args.decision_stride == 0:
                 flat_obs = sb3_env._flatten_obs(obs)
                 model_obs = normalize_obs(flat_obs, vec_normalize)
+                if isinstance(env, MarketHistory):
+                    model_obs = env.append_to(model_obs, neutral=neutral_history)
                 structured_action, _ = model.predict(model_obs, deterministic=True)
                 action = action_wrapper.unscale(structured_action)
                 decision_behavior.record_decision(obs, action)
+                if peer is not None:
+                    peer_model, peer_normalizer = peer
+                    peer_obs = normalize_obs(flat_obs, peer_normalizer)
+                    if isinstance(env, MarketHistory):
+                        peer_obs = env.append_to(peer_obs, neutral=neutral_history)
+                    peer_command, _ = peer_model.predict(peer_obs, deterministic=True)
+                    probe.compare_peer(action, action_wrapper.unscale(peer_command))
+                if isinstance(env, MarketHistory) and not neutral_history and step_idx > 0:
+                    neutral = model_obs.copy()
+                    neutral[:, -len(HISTORY_FEATURES):] = 0
+                    command, _ = model.predict(neutral, deterministic=True)
+                    probe.compare_history(action, action_wrapper.unscale(command))
             else:
                 action = hold_action
             behavior_snapshot = behavior.before_step(obs, action)
@@ -875,6 +1002,7 @@ def evaluate_ppo(
         behavior_diagnostics=behavior.summarize(),
     )
     row.update(decision_behavior.summarize())
+    row.update(probe.summarize())
     return row
 
 
@@ -890,7 +1018,7 @@ def evaluate_periodic_rebalance(
     objective_values = []
     behavior = PolicyBehaviorAccumulator()
     for episode_idx in range(args.n_eval_episodes):
-        episode_seed = regime_seed + episode_idx
+        episode_seed = regime_seed + episode_idx * episode_seed_stride(vars(args))
         env = (env_factory or make_fixed_env)(args, params, seed=episode_seed)
         agent = PeriodicRebalanceAgent(
             env,
@@ -960,11 +1088,7 @@ def normalize_obs(
     if vec_normalize is None:
         return obs
 
-    old_training = vec_normalize.training
-    vec_normalize.training = False
-    normalized = vec_normalize.normalize_obs(obs)
-    vec_normalize.training = old_training
-    return normalized
+    return vec_normalize.normalize_obs(obs)
 
 
 def summarize_running_inventory_objective(
@@ -1184,23 +1308,28 @@ def main() -> int:
     validate_and_derive_decision_timing(args)
     resolve_train_domains_per_reset(args)
     validate_evaluation_configuration(args)
+    args.policy_observation_keys = policy_observation_keys(args)
+    args.action_probe_version = 1
     args.evaluation_grid_version = EVALUATION_GRID_VERSION
     args.behavior_diagnostics_schema_version = (
         BEHAVIOR_DIAGNOSTICS_SCHEMA_VERSION
     )
     run_dir = make_run_dir(args.output_dir, args.smoke_test)
     save_json(run_dir / "config.json", vars(args))
+    print(f"Saving {args.profile} experiment to {run_dir}", flush=True)
+    print(json.dumps(vars(args), indent=2, sort_keys=True), flush=True)
 
     domain_randomized_env = make_domain_randomized_env(args)
     domain_randomized_model, domain_randomized_vecnormalize = train_and_save(
-        "domain_randomized", domain_randomized_env, args, run_dir
+        "domain_randomized", domain_randomized_env, args, run_dir,
+        environment_seed=training_market_seed(args, randomized=True),
     )
 
     nominal_params = DomainParameters(
         sigma=args.nominal_sigma,
         arrival_rate=args.nominal_arrival_rate,
     )
-    nominal_environment_seed = args.seed + 20_000
+    nominal_environment_seed = training_market_seed(args, randomized=False)
     nominal_env = make_fixed_env(args, nominal_params, seed=nominal_environment_seed)
     nominal_model, nominal_vecnormalize = train_and_save(
         "nominal",
@@ -1211,7 +1340,8 @@ def main() -> int:
     )
 
     rows = []
-    for regime_idx, regime in enumerate(evaluation_regimes(args)):
+    regimes = evaluation_regimes(args)
+    for regime_idx, regime in enumerate(regimes):
         params = regime.parameters
         regime_seed = evaluation_regime_seed(args, regime_idx)
         rows.append(
@@ -1223,6 +1353,7 @@ def main() -> int:
                 regime.evaluation_set,
                 args,
                 regime_seed,
+                peer=(nominal_model, nominal_vecnormalize),
             )
         )
         rows.append(
@@ -1234,6 +1365,7 @@ def main() -> int:
                 regime.evaluation_set,
                 args,
                 regime_seed,
+                peer=(domain_randomized_model, domain_randomized_vecnormalize),
             )
         )
         rows.append(
@@ -1245,6 +1377,11 @@ def main() -> int:
             )
         )
         rows.append(evaluate_cash(params, regime.evaluation_set, args))
+        print(
+            f"Evaluated {regime_idx + 1}/{len(regimes)} markets, "
+            f"sigma={params.sigma:g}, arrival={params.arrival_rate:g}, seed={regime_seed}",
+            flush=True,
+        )
 
     add_gap_columns(rows)
     summary = summarize_single_training_seed(

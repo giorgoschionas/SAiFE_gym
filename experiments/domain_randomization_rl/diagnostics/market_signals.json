@@ -1,0 +1,12 @@
+{
+  "arrival_rate_correlation": 0.8224609380918091,
+  "n_batches": 10,
+  "observed_steps": 100,
+  "paths_per_batch": 100,
+  "profile": "transfer",
+  "seed": 3000042,
+  "sigma_correlation": 0.9834285308052809,
+  "snapshot_absolute_displacement_vs_sigma": 0.44950813131410733,
+  "snapshot_absolute_mispricing_vs_sigma": 0.36195714209155866,
+  "snapshot_pending_fee_share_vs_arrival_rate": 0.28575775127067066
+}

@@ -1,5 +1,6 @@
 from dataclasses import asdict, dataclass
-from typing import Optional
+from math import isqrt
+from typing import Literal, Optional
 
 import numpy as np
 
@@ -92,8 +93,11 @@ class UniformDomainRandomizationConfig:
 
     sigma_range: tuple[float, float] = (1.0, 4.0)
     arrival_rate_range: tuple[float, float] = (50.0, 200.0)
+    sampling: Literal["iid", "stratified"] = "iid"
 
     def __post_init__(self) -> None:
+        if self.sampling not in ("iid", "stratified"):
+            raise ValueError("sampling must be 'iid' or 'stratified'")
         for name, value_range in [
             ("sigma_range", self.sigma_range),
             ("arrival_rate_range", self.arrival_rate_range),
@@ -121,18 +125,35 @@ class UniformDomainRandomizationConfig:
         )
         rng.shuffle(domain_id)
 
-        domain_sigma = _sample_uniform_array(
-            rng, self.sigma_range, num_domains
-        )
-        domain_arrival_rate = _sample_uniform_array(
-            rng, self.arrival_rate_range, num_domains
-        )
+        if self.sampling == "stratified":
+            domain_sigma, domain_arrival_rate = self._sample_strata(rng, num_domains)
+        else:
+            domain_sigma = _sample_uniform_array(rng, self.sigma_range, num_domains)
+            domain_arrival_rate = _sample_uniform_array(rng, self.arrival_rate_range, num_domains)
 
         assigned_arrival_rate = domain_arrival_rate[domain_id]
         return BatchedDomainParameters(
             sigma=domain_sigma[domain_id, None],
             arrival_rate=np.repeat(assigned_arrival_rate[:, None], 2, axis=1),
             domain_id=domain_id,
+        )
+
+    def _sample_strata(self, rng: np.random.Generator, size: int):
+        """Jitter points within equal-area cells of the uniform rectangle.
+
+        Every cell is visited. Random permutation spreads any remainder over
+        different cells on each reset and keeps each domain marginally uniform.
+        """
+        rows = isqrt(size)
+        cols = size // rows
+        cells = np.resize(rng.permutation(rows * cols), size)
+        sigma_quantile = (cells // cols + rng.random(size)) / rows
+        arrival_quantile = (cells % cols + rng.random(size)) / cols
+        low_sigma, high_sigma = self.sigma_range
+        low_arrival, high_arrival = self.arrival_rate_range
+        return (
+            low_sigma + sigma_quantile * (high_sigma - low_sigma),
+            low_arrival + arrival_quantile * (high_arrival - low_arrival),
         )
 
 

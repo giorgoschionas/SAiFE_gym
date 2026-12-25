@@ -6,6 +6,14 @@ optional Python module loading, partitions, time limits, and resource requests
 to your allocation. Submit from the checkout root, with `logs/` already created
 so Slurm can open its output files before the job starts.
 
+For a paired test of nominal and domain-randomized PPO, see the
+[transfer experiment](../experiments/domain_randomization_rl/README.md).
+Use `DR_PROFILE=transfer` on the smoke, training or array submission. It
+enables causal history for both agents, stratified training markets, wider
+action choices and separate validation paths. The guide includes the matching
+snapshot control and aggregation commands. The defaults below describe the
+original profile.
+
 The periodic LP has two independent jobs. Each plots the mean net PnL curves
 and measures how often the best sampled half-widths strictly increase.
 
@@ -145,8 +153,8 @@ sbatch hpc/sbatch_train_domain_randomization_lp_agent_cpu.sh
 Both the single-training and seed-sweep launchers default to
 `TOTAL_TIMESTEPS=10000000`, `DECISION_STRIDE=100`, `INITIAL_WEALTH=1000.0`,
 `BACKGROUND_LIQUIDITY=30000.0`, and `TAU=50`.
-Here, `TAU` controls the policy's maximum center offset and half-width in ticks;
-it does not force every position to have width 200. These values can still be
+Here, `TAU` controls the policy's maximum center offset and half-width in ticks.
+At 50, the widest centered position spans 100 ticks. These values can still be
 overridden through exported environment variables.
 
 `BACKGROUND_LIQUIDITY` sets uniform background liquidity units per tick interval,
@@ -318,25 +326,15 @@ rebalancing and cash, and report reward and PnL separately.
 `experiments/domain_randomization_rl/evaluate_domain_randomization_lp_agents.py` loads a saved run's configuration and
 evaluates the periodic baseline by default. It does not call PPO training or
 change the saved models/results. Use a completed run from the smoke or full
-training instructions above. Alternatively, generate a small example run
-from the project root with the project environment activated:
-
-```bash
-python experiments/domain_randomization_rl/train_domain_randomization_lp_agent.py \
-  --smoke-test \
-  --output-dir experiments/results/domain_randomized_ppo/evaluator_example
-```
-
-This creates `smoke_<timestamp>/` containing `config.json`, both PPO model
-ZIPs, their `VecNormalize` files, and the training evaluation results. Smoke
-models demonstrate the workflow; use a full training run for policy comparisons.
+training instructions above. A smoke run tests the workflow. Use a full
+training run for policy comparisons.
 
 Replace `<timestamp>` below with the generated directory's actual timestamp,
 or set `SAIFE_RUN_DIR` to your completed full run. On a compute node (or locally
 for the small example), run:
 
 ```bash
-SAIFE_RUN_DIR="experiments/results/domain_randomized_ppo/evaluator_example/smoke_<timestamp>"
+SAIFE_RUN_DIR="experiments/results/domain_randomized_ppo/smoke/smoke_<timestamp>"
 python experiments/domain_randomization_rl/evaluate_domain_randomization_lp_agents.py \
   --run-dirs "$SAIFE_RUN_DIR" \
   --output-dir experiments/results/periodic_high_arrival/main_grid \
@@ -356,7 +354,11 @@ Set `--policies periodic_rebalance nominal_ppo domain_randomized_ppo` to evaluat
 saved PPO models as well; provide multiple `--run-dirs` for a training-seed
 comparison. The fixed periodic baseline is evaluated once, not repeated for
 each training seed. PPO requires each model's matching normalization file when
-the saved run used it.
+the saved run used it. Selecting both PPO policies adds
+`paired_policy_summary.csv` with matched episode gaps in reward and PnL and
+the fraction of decisions where the agents disagree on the same raw state.
+For market-history checkpoints, add `--ablate-history` to replay the policies
+with neutral history on matched seeds and estimate the change in reward and PnL.
 
 The evaluation runner uses occupied-range fee summation and copies only the
 previous-state fields needed by `RunningInventoryPenalty`. These accounting
@@ -376,30 +378,25 @@ record indicator counts and actual `intensity * dt` to expose this truncation.
 Outputs include per-episode CSVs, `evaluation_summary.csv`, a provenance
 `manifest.json`, and reward-versus-arrival PNG/PDF plots. The marginal 95%
 bootstrap intervals resample vectorized episodes, since trajectories within
-each episode share swap-order randomness. They measure evaluation uncertainty,
-not training-seed uncertainty. Existing output directories are rejected to
+each episode share swap-order randomness. This measures evaluation uncertainty
+for fixed trained policies. Legacy and pre-marker runs keep their original
+overlapping random streams, so their episode intervals and independent counts
+are blank. Existing output directories are rejected to
 protect earlier results unless `--resume` is supplied. To recover an interrupted
 sweep, repeat the original command with `--resume`: completed episode checkpoints
 are validated and reused, and only missing episodes are simulated. The grid,
 seeds, evaluation settings, and simulation source must agree with the saved
 manifest. A directory lock prevents two active sweep processes from writing the
 same outputs, and checkpoint CSVs are replaced atomically after each episode.
-For independent follow-up episodes, use a fresh
+For follow-up episodes, use a fresh
 directory and `--episode-offset 100`; seed assignments remain stable when
 subsetting or reordering the diagnostic grid. Existing cells retain the source
 run's regime seeds. Keep these diagnostic outputs separate from the production
 seed-sweep aggregator, which expects its configured grid and all four policies.
 
-To plot matched periodic-LP and nominal-PPO paths from a saved run, supply the
-run explicitly; the plotting tool has no default checkpoint location:
-
-```bash
-python experiments/plot_nominal_lp_strategy_comparison.py --run-dir "$SAIFE_RUN_DIR"
-```
-
 ## Seed sweep
 
-The default array trains ten independent PPO replicates (seeds 43 through 52)
+The default array trains ten PPO replicates (seeds 43 through 52)
 while evaluating every learned network on the same paths using
 `EVALUATION_SEED=100042`. Submit the sweep and its aggregation job with a Slurm
 dependency:
@@ -442,13 +439,18 @@ Each individual `evaluation_grid.csv` reports
 `evaluation_path_std_running_inventory_objective`, which measures variation
 over evaluation paths for one learned network. The aggregate artifacts report
 `training_seed_std_running_inventory_objective`, standard errors, and
-percentile-bootstrap confidence intervals across independently trained
-networks. These are distinct uncertainty sources and should not be interpreted
-interchangeably.
+percentile-bootstrap intervals across training seeds. The paired protocol
+separates random streams between replicates. The original protocol reuses
+streams across consecutive training seeds, so its standard errors and
+intervals are descriptive only.
 
 The aggregation job writes `training_seed_regime_summary.csv`,
 `training_seed_gap_summary.csv`, `training_seed_behavior_summary.csv`, and
 `training_seed_summary.json` under the seed-sweep aggregate directory.
+Start with `training_seed_report.md` and `training_seed_transfer_summary.csv`
+for paired effects across markets, including worst-regime outcomes. Set
+`SNAPSHOT_INPUT_DIR` to the matching snapshot sweep when aggregating a history
+sweep to measure how history changes the paired gap.
 `training_seed_behavior_summary.csv` is long-form: each row reports one
 policy, regime, and behavior diagnostic with its training-seed mean, sample
 standard deviation, standard error, and bootstrap interval. Periodic-rebalance

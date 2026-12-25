@@ -20,6 +20,13 @@ from SAiFE_gym.gym.index_names import (
 
 BEHAVIOR_DIAGNOSTICS_SCHEMA_VERSION = 1
 
+PEER_PROBE_COLUMNS = (
+    "same_state_action_disagreement_fraction",
+    "same_state_hold_disagreement_fraction",
+)
+ACTION_PROBE_COLUMNS = (*PEER_PROBE_COLUMNS, "history_action_change_fraction")
+
+
 BEHAVIOR_DIAGNOSTIC_COLUMNS = (
     "never_deployed_fraction",
     "bankruptcy_fraction",
@@ -47,6 +54,57 @@ NONNEGATIVE_BEHAVIOR_DIAGNOSTIC_COLUMNS = (
     set(BEHAVIOR_DIAGNOSTIC_COLUMNS)
     - {"mean_pnl_per_path"}
 )
+
+
+def validate_action_probes(row: dict, *, peer: bool, history: bool) -> None:
+    """Check probe fractions, allowing unavailable diagnostics to stay blank."""
+    required = list(PEER_PROBE_COLUMNS) if peer else []
+    if history:
+        required.append("history_action_change_fraction")
+    for field in required:
+        value = row.get(field)
+        if not isinstance(value, (int, float)) or not 0 <= value <= 1:
+            raise ValueError(f"{field} must lie in [0, 1]")
+    if peer and row["same_state_hold_disagreement_fraction"] > row["same_state_action_disagreement_fraction"]:
+        raise ValueError("hold disagreements exceed action disagreements")
+
+
+def action_disagreements(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Compare executed commands. Two holds agree regardless of the offset heads."""
+    first_hold = first[:, 2] > 0
+    second_hold = second[:, 2] > 0
+    different_range = np.any(first[:, :2] != second[:, :2], axis=1)
+    return (first_hold != second_hold) | (~first_hold & ~second_hold & different_range)
+
+
+class ActionProbe:
+    """Count counterfactual decision changes without stepping a second market."""
+
+    def __init__(self):
+        self.decisions = self.disagreements = self.hold_disagreements = 0
+        self.history_decisions = self.history_changes = 0
+
+    def compare_peer(self, action, peer_action):
+        self.decisions += len(action)
+        self.disagreements += int(np.count_nonzero(action_disagreements(action, peer_action)))
+        self.hold_disagreements += int(np.count_nonzero((action[:, 2] > 0) != (peer_action[:, 2] > 0)))
+
+    def compare_history(self, action, neutral_action):
+        self.history_decisions += len(action)
+        self.history_changes += int(np.count_nonzero(action_disagreements(action, neutral_action)))
+
+    def summarize(self):
+        return {
+            "same_state_action_disagreement_fraction": (
+                self.disagreements / self.decisions if self.decisions else ""
+            ),
+            "same_state_hold_disagreement_fraction": (
+                self.hold_disagreements / self.decisions if self.decisions else ""
+            ),
+            "history_action_change_fraction": (
+                self.history_changes / self.history_decisions if self.history_decisions else ""
+            ),
+        }
 
 
 @dataclass(frozen=True)

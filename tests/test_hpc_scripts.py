@@ -223,6 +223,9 @@ def test_smoke_output_and_existing_aggregation_input_can_be_overridden(cluster):
     assert result.returncode == 0, result.stderr
     assert option(calls[-1], "--input-dir") == "previous sweep"
     assert option(calls[-1], "--output-dir") == "previous sweep/aggregate"
+    result, calls = run(JOBS[3], {"INPUT_DIR": "history", "SNAPSHOT_INPUT_DIR": "snapshot control"})
+    assert result.returncode == 0, result.stderr
+    assert option(calls[-1], "--snapshot-input-dir") == "snapshot control"
 
 
 @pytest.mark.parametrize("script", JOBS[:3])
@@ -231,6 +234,54 @@ def test_background_liquidity_override_reaches_training(cluster, script):
     result, calls = run(script, {"BACKGROUND_LIQUIDITY": "45000"})
     assert result.returncode == 0, result.stderr
     assert option(calls[-1], "--background-liquidity") == "45000"
+
+
+@pytest.mark.parametrize("script", JOBS[:3])
+@pytest.mark.parametrize("observation_mode", ["market_history", "snapshot"])
+def test_transfer_profile_reaches_real_parser_without_starting_ppo(cluster, script, observation_mode):
+    from experiments.domain_randomization_rl import train_domain_randomization_lp_agent as training
+
+    *_, run = cluster
+    result, calls = run(script, {"DR_PROFILE": "transfer", "OBSERVATION_MODE": observation_mode}, staged=True)
+    assert result.returncode == 0, result.stderr
+    args = training.parse_args(calls[-1]["args"][2:])
+    training.apply_smoke_overrides(args)
+    training.validate_and_derive_decision_timing(args)
+    training.resolve_train_domains_per_reset(args)
+    training.validate_evaluation_configuration(args)
+    assert args.observation_mode == observation_mode
+    assert args.seed_protocol == "paired"
+    assert args.domain_sampling == "stratified"
+    assert args.train_domains_per_reset == args.num_trajectories
+    assert args.tau == 150 and args.tick_stride == 25
+    assert args.nominal_sigma == .04 and args.nominal_arrival_rate == 300
+    assert (args.nominal_sigma, args.nominal_arrival_rate) in {
+        (r.parameters.sigma, r.parameters.arrival_rate) for r in training.evaluation_regimes(args)
+    }
+    assert args.max_agent_decisions_per_episode == (2 if args.smoke_test else 10)
+    assert len(training.evaluation_regimes(args)) == (4 if args.smoke_test else 25)
+    root = f"{DEFAULT_RESULTS}/transfer/{observation_mode}"
+    assert args.output_dir.startswith(root)
+    if "seed_sweep" in script:
+        assert args.output_dir == f"{root}/seed_sweep/1234/seed_43"
+
+
+def test_transfer_launcher_preserves_partial_range_and_action_overrides(cluster):
+    *_, run = cluster
+    result, calls = run(JOBS[2], {
+        "DR_PROFILE": "transfer", "TRAIN_SIGMA_MIN": ".008", "TRAIN_ARRIVAL_RATE_MAX": "475",
+        "DOMAIN_SAMPLING": "iid", "SEED_PROTOCOL": "legacy", "TICK_STRIDE": "10", "TAU": "120",
+    })
+    assert result.returncode == 0, result.stderr
+    args = calls[-1]["args"]
+    for key, values in (
+        ("--train-sigma-range", [".008", "0.07"]),
+        ("--train-arrival-rate-range", ["150", "475"]),
+        ("--domain-sampling", ["iid"]), ("--seed-protocol", ["legacy"]),
+        ("--tick-stride", ["10"]), ("--tau", ["120"]),
+    ):
+        index = args.index(key) + 1
+        assert args[index:index + len(values)] == values
 
 
 def test_setup_creates_environment_using_its_checkout_from_another_directory(cluster):
