@@ -10,9 +10,12 @@ For a paired test of nominal and domain-randomized PPO, see the
 [transfer experiment](../experiments/domain_randomization_rl/README.md).
 Use `DR_PROFILE=transfer` on the smoke, training or array submission. It
 enables causal history for both agents, stratified training markets, wider
-action choices and separate validation paths. The guide includes the matching
-snapshot control and aggregation commands. The defaults below describe the
-original profile.
+action choices and separate validation paths. Preview the full study with
+`bash hpc/submit_domain_randomization_transfer.sh --dry-run`. The
+[submission guide](../experiments/domain_randomization_rl/README.md#submit-the-full-study)
+covers resource counts, automatic aggregation, the matched snapshot control,
+replication and saved-policy replay. The defaults below describe the original
+profile.
 
 The periodic LP has two independent jobs. Each plots the mean net PnL curves
 and measures how often the best sampled half-widths strictly increase.

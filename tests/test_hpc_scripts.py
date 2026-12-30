@@ -1,5 +1,6 @@
 """Exercise the launchers without submitting jobs or installing dependencies."""
 
+import csv
 import json
 from pathlib import Path
 import shlex
@@ -99,6 +100,110 @@ def cluster(tmp_path):
 
 def option(call, flag):
     return call["args"][call["args"].index(flag) + 1]
+
+
+@pytest.fixture
+def submit_transfer(cluster):
+    project = cluster[0]
+    directory = project.parent
+    sbatch = directory / "sbatch"
+    sbatch.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "path = pathlib.Path('logs/submitted.jsonl')\n"
+        "job = 100 + (len(path.read_text().splitlines()) if path.exists() else 0)\n"
+        "with path.open('a') as log:\n"
+        "    print(json.dumps(dict(args=sys.argv[1:], env=dict(os.environ))), file=log)\n"
+        "if job == 102 and 'FAIL' in os.environ: sys.exit(1)\n"
+        "print(f'{job};cluster')\n"
+    )
+    sbatch.chmod(0o755)
+    runner = project / "hpc/submit_domain_randomization_transfer.sh"
+
+    def run(*args, **overrides):
+        return subprocess.run(
+            ["/bin/bash", str(runner), *args], cwd=directory, text=True,
+            capture_output=True, timeout=15, env={
+                "PATH": f"{directory}:/usr/bin:/bin", "SAIFE_PROJECT_DIR": str(project),
+                "SAIFE_PYTHON_MODULE": "python/3.12", "SBATCH_PARTITION": "cpu",
+                "SEED_START": "999", "OUTPUT_DIR": "stale", "TOTAL_TIMESTEPS": "1",
+                "EVAL_STRESS_SIGMA_VALUES": "0", "SNAPSHOT_INPUT_DIR": "old_snapshot",
+                "N_EVAL_EPISODES": "2", "EPISODE_OFFSET": "0", **overrides,
+            },
+        )
+
+    return project / "logs", run
+
+
+def test_transfer_preview_has_no_side_effects(submit_transfer):
+    logs, run = submit_transfer
+    preview = run()
+    assert preview.returncode == 0
+    assert "DR_PROFILE=transfer" in preview.stdout
+    assert "afterok:PLAN_history:PLAN_snapshot" in preview.stdout
+    assert "dr_budget" not in preview.stdout
+    assert run("--dry-run").stdout == preview.stdout
+    assert "dr_budget" in run("--dry-run", "--with-long-run").stdout
+    assert run("--submit", "--dry-run").returncode == 2
+    assert run("--submit", "--typo").returncode == 2
+    assert not logs.exists()
+
+
+def test_transfer_submissions_pair_the_right_jobs_and_paths(submit_transfer):
+    logs, run = submit_transfer
+    result = run("--submit", "--with-long-run")
+    assert result.returncode == 0, result.stderr
+    jobs = [json.loads(row) for row in (logs / "submitted.jsonl").read_text().splitlines()]
+    with (logs / "transfer_100.tsv").open() as source:
+        rows = list(csv.DictReader(source, delimiter="\t"))
+    assert len(rows) == len(jobs) == 10
+    assert [row["job_id"] for row in rows] == [str(i) for i in range(100, 110)]
+    base = f"{DEFAULT_RESULTS}/transfer"
+    history = f"{base}/market_history/seed_sweep/100"
+    snapshot = f"{base}/snapshot/seed_sweep/102"
+    for i, (row, job) in enumerate(zip(rows, jobs)):
+        env, args = job["env"], job["args"]
+        assert env["SBATCH_PARTITION"] == "cpu" and env["SAIFE_PYTHON_MODULE"] == "python/3.12"
+        assert "N_EVAL_EPISODES" not in env and "EPISODE_OFFSET" not in env
+        assert env.get("SEED_START") == ("143" if i == 5 else None)
+        assert env.get("TOTAL_TIMESTEPS") == ("30000000" if i == 8 else None)
+        assert env.get("EVAL_STRESS_SIGMA_VALUES") == ("0.0075 0.075" if i == 5 else None)
+        assert "--parsable" in args and "--export=ALL" in args
+        if i in (0, 2, 5, 8):
+            assert args[-1] == "hpc/" + JOBS[2]
+            assert "--array=0-9" in args and option(job, "-n") == "1"
+            assert env["DR_PROFILE"] == "transfer" and "OUTPUT_DIR" not in env
+            mode = "snapshot" if i == 2 else "market_history"
+            assert env["OBSERVATION_MODE"] == mode
+            assert row["result_directory"] == f"{base}/{mode}/seed_sweep/{100 + i}"
+        else:
+            dep = {1: "100", 3: "102", 4: "100:102", 6: "105", 7: "100", 9: "108"}[i]
+            assert f"--dependency=afterok:{dep}" in args
+            if i == 7:
+                assert args[-1] == "hpc/sbatch_replay_domain_randomized_seed_sweep.sh"
+                assert env["INPUT_DIR"] == history and "OUTPUT_DIR" not in env
+                assert row["result_directory"] == f"{history}/replay/107"
+            else:
+                assert args[-1] == "hpc/" + JOBS[3]
+                if i == 4:
+                    assert env["INPUT_DIR"] == history and env["SNAPSHOT_INPUT_DIR"] == snapshot
+                    assert row["result_directory"] == env["OUTPUT_DIR"] == f"{history}/with_snapshot_control"
+                else:
+                    assert "SNAPSHOT_INPUT_DIR" not in env and "OUTPUT_DIR" not in env
+                    assert env["INPUT_DIR"] == rows[i - 1]["result_directory"]
+                    assert row["result_directory"] == env["INPUT_DIR"] + "/aggregate"
+    assert jobs[5]["env"]["EVALUATION_SEED"] == "4000042"
+    assert jobs[5]["env"]["EVAL_STRESS_ARRIVAL_RATE_VALUES"] == "125 475"
+
+
+def test_transfer_failure_keeps_successful_job_ids(submit_transfer):
+    logs, run = submit_transfer
+    result = run("--submit", FAIL="yes")
+    assert result.returncode != 0 and "failed for snapshot" in result.stderr
+    with (logs / "transfer_100.tsv").open() as source:
+        rows = list(csv.DictReader(source, delimiter="\t"))
+    assert [row["stage"] for row in rows] == ["history", "history_summary"]
+    assert len((logs / "submitted.jsonl").read_text().splitlines()) == 3
 
 
 @pytest.mark.parametrize("script", JOBS)

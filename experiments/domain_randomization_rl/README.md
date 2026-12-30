@@ -29,8 +29,43 @@ model ZIPs, two normalization files, `training_domains.csv` and 16 rows in
 `evaluation_grid.csv` under `experiments/results/domain_randomized_ppo/transfer/market_history/smoke`.
 Smoke scores have no statistical interpretation.
 
-For the full comparison, submit the ten paired seeds and schedule aggregation
-after every array task succeeds.
+### Submit the full study
+
+From the same shell, preview the submissions, then run the second command
+once. Omitting both mode flags also previews the plan.
+
+```bash
+bash hpc/submit_domain_randomization_transfer.sh --dry-run
+bash hpc/submit_domain_randomization_transfer.sh --submit
+```
+
+This queues **60 policies** in three arrays of ten pairs. The first uses
+market history, the second removes it, and the third uses fresh training
+seeds, paths and grid coordinates. Slurm also schedules the three summaries,
+the matched history comparison and the saved-policy replay on fresh paths.
+Each follow-up waits for all its source array tasks to succeed.
+
+To include the exploratory 30-million-step check, append `--with-long-run`
+to the preview and submission commands above. It adds 20 policies and a
+separate summary. It keeps the primary seeds, markets and evaluation paths.
+Use this to check whether the gap changes with a larger training budget.
+
+The launcher prints and records each submitted ID and output directory in
+`logs/transfer_<history_job_id>.tsv`. Keep that file if you disconnect.
+The `history_summary`, `snapshot_summary`, `matched`, `replication_summary`
+and optional `longer_summary` directories each contain a
+`training_seed_report.md`. The `replay` directory contains
+`training_seed_replay_summary.csv`. A partial submission leaves prior jobs
+in the queue. Check the recorded IDs before submitting any missing stages.
+
+This launcher uses the study defaults, clearing experiment-specific overrides
+such as `OUTPUT_DIR`, `N_EVAL_EPISODES`, and `SEED_START`. It retains your
+cluster, project and virtual environment settings. Use the individual
+commands below for a custom study or a subset of the runs.
+
+### Submit just the primary comparison
+
+The following queues ten paired seeds and aggregates them after the array succeeds.
 
 ```bash
 base=experiments/results/domain_randomized_ppo/transfer
