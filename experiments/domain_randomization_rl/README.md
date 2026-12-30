@@ -50,10 +50,26 @@ to the preview and submission commands above. It adds 20 policies and a
 separate summary. It keeps the primary seeds, markets and evaluation paths.
 Use this to check whether the gap changes with a larger training budget.
 
+Append `--with-action-control` to train another ten pairs with the original
+action choices. Both policies use a maximum offset of 50 ticks with a stride
+of 5. They keep the transfer observations, training markets, seeds, 10M-step
+budget and test paths. Compare the **absolute rewards** of both policies in
+`actions_summary` and `history_summary` alongside the gaps. A larger gap can
+result from a lower nominal reward. The range and spacing change together,
+as does the size of the policy output layer.
+
+To reproduce all five sweeps (100 policies), six summaries and the replay,
+use these two commands in place of the core submission above.
+
+```bash
+bash hpc/submit_domain_randomization_transfer.sh --dry-run --with-long-run --with-action-control
+bash hpc/submit_domain_randomization_transfer.sh --submit --with-long-run --with-action-control
+```
+
 The launcher prints and records each submitted ID and output directory in
 `logs/transfer_<history_job_id>.tsv`. Keep that file if you disconnect.
-The `history_summary`, `snapshot_summary`, `matched`, `replication_summary`
-and optional `longer_summary` directories each contain a
+The `history_summary`, `snapshot_summary`, `matched`, `replication_summary`,
+and optional `longer_summary` and `actions_summary` directories each contain a
 `training_seed_report.md`. The `replay` directory contains
 `training_seed_replay_summary.csv`. A partial submission leaves prior jobs
 in the queue. Check the recorded IDs before submitting any missing stages.
@@ -105,6 +121,21 @@ the nominal policy. The transfer CSV includes both snapshot-policy means so
 you can distinguish improvement in one policy from deterioration in the other.
 The original profile changes several settings together and cannot isolate
 this interaction.
+
+### Add only the original action choices to an existing study
+
+If you already ran the primary sweep without `--with-action-control`, the
+following submits just that additional array and its summary from the same
+clean shell. The array ID separates its output from the primary study.
+
+```bash
+mkdir -p logs
+actions=$(DR_PROFILE=transfer OBSERVATION_MODE=market_history TAU=50 TICK_STRIDE=5 \
+  sbatch --parsable -n 1 -t 08:00:00 hpc/sbatch_domain_randomization_lp_seed_sweep_cpu.sh)
+actions=${actions%%;*}
+actions_dir="experiments/results/domain_randomized_ppo/transfer/market_history/seed_sweep/$actions"
+INPUT_DIR="$actions_dir" sbatch --dependency="afterok:$actions" hpc/sbatch_aggregate_domain_randomized_seed_sweep.sh
+```
 
 ### Replicate with fresh seeds and markets
 

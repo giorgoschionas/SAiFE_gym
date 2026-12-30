@@ -13,9 +13,10 @@ enables causal history for both agents, stratified training markets, wider
 action choices and separate validation paths. Preview the full study with
 `bash hpc/submit_domain_randomization_transfer.sh --dry-run`. The
 [submission guide](../experiments/domain_randomization_rl/README.md#submit-the-full-study)
-covers resource counts, automatic aggregation, the matched snapshot control,
-replication and saved-policy replay. The defaults below describe the original
-profile.
+covers resource counts, automatic aggregation, replication and saved-policy
+replay. Add `--with-action-control` to test the original action choices with
+the transfer observations and markets. The defaults below describe the
+original profile.
 
 The periodic LP has two independent jobs. Each plots the mean net PnL curves
 and measures how often the best sampled half-widths strictly increase.

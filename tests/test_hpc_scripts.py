@@ -142,6 +142,8 @@ def test_transfer_preview_has_no_side_effects(submit_transfer):
     assert "DR_PROFILE=transfer" in preview.stdout
     assert "afterok:PLAN_history:PLAN_snapshot" in preview.stdout
     assert "dr_budget" not in preview.stdout
+    assert "dr_actions" not in preview.stdout
+    assert "dr_actions" in run("--dry-run", "--with-action-control").stdout
     assert run("--dry-run").stdout == preview.stdout
     assert "dr_budget" in run("--dry-run", "--with-long-run").stdout
     assert run("--submit", "--dry-run").returncode == 2
@@ -194,6 +196,32 @@ def test_transfer_submissions_pair_the_right_jobs_and_paths(submit_transfer):
                     assert row["result_directory"] == env["INPUT_DIR"] + "/aggregate"
     assert jobs[5]["env"]["EVALUATION_SEED"] == "4000042"
     assert jobs[5]["env"]["EVAL_STRESS_ARRIVAL_RATE_VALUES"] == "125 475"
+
+
+@pytest.mark.parametrize("extra", [(), ("--with-long-run",)])
+def test_transfer_action_control_keeps_primary_settings_and_own_summary(submit_transfer, extra):
+    logs, run = submit_transfer
+    result = run("--submit", "--with-action-control", *extra, TAU="7", TICK_STRIDE="1")
+    assert result.returncode == 0, result.stderr
+    jobs = [json.loads(row) for row in (logs / "submitted.jsonl").read_text().splitlines()]
+    with (logs / "transfer_100.tsv").open() as source:
+        rows = list(csv.DictReader(source, delimiter="\t"))
+    assert len(rows) == len(jobs) == (12 if extra else 10)
+    control, summary = jobs[-2:]
+    assert rows[-2]["stage"] == "actions" and rows[-1]["stage"] == "actions_summary"
+    job_id = rows[-2]["job_id"]
+    directory = f"{DEFAULT_RESULTS}/transfer/market_history/seed_sweep/{job_id}"
+    assert rows[-2]["result_directory"] == directory
+    assert rows[-1]["result_directory"] == directory + "/aggregate"
+    assert option(control, "-J") == "dr_actions"
+    assert control["args"] == ["dr_actions" if x == "dr_history" else x for x in jobs[0]["args"]]
+    assert control["env"] == {**jobs[0]["env"], "TAU": "50", "TICK_STRIDE": "5"}
+    for job in [*jobs[:-2], summary]:
+        assert "TAU" not in job["env"] and "TICK_STRIDE" not in job["env"]
+    assert summary["args"][-1] == "hpc/" + JOBS[3]
+    assert f"--dependency=afterok:{job_id}" in summary["args"]
+    assert summary["env"]["INPUT_DIR"] == directory
+    assert "OUTPUT_DIR" not in summary["env"] and "SNAPSHOT_INPUT_DIR" not in summary["env"]
 
 
 def test_transfer_failure_keeps_successful_job_ids(submit_transfer):

@@ -3,17 +3,19 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: bash hpc/submit_domain_randomization_transfer.sh [--dry-run | --submit] [--with-long-run]"
-  echo "The full comparison trains 60 policies. The optional 30M-step check adds 20."
+  echo "Usage: bash hpc/submit_domain_randomization_transfer.sh [--dry-run | --submit] [--with-long-run] [--with-action-control]"
+  echo "The core comparison trains 60 policies. The 30M-step and original-action checks add 20 each."
 }
 mode=
 long_run=no
+action_control=no
 for arg in "$@"; do
   case "$arg" in
     --submit|--dry-run)
       if [[ -n "$mode" ]]; then usage >&2; exit 2; fi
       mode=$arg ;;
     --with-long-run) long_run=yes ;;
+    --with-action-control) action_control=yes ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -112,4 +114,11 @@ if [[ "$long_run" == yes ]]; then
   submit_job longer "$history_root/@id" env DR_PROFILE=transfer OBSERVATION_MODE=market_history TOTAL_TIMESTEPS=30000000 \
     "${array[@]}" -J dr_budget "$sweep"
   aggregate_after longer_summary "$history_root/$job_id" "$job_id"
+fi
+
+if [[ "$action_control" == yes ]]; then
+  # Match the primary sweep, changing only the action grid for both policies.
+  submit_job actions "$history_root/@id" env DR_PROFILE=transfer OBSERVATION_MODE=market_history \
+    TAU=50 TICK_STRIDE=5 "${array[@]}" -J dr_actions "$sweep"
+  aggregate_after actions_summary "$history_root/$job_id" "$job_id"
 fi
