@@ -423,6 +423,13 @@ def test_paired_transfer_reduces_cells_before_pairing_and_bootstraps_seeds(tmp_p
     assert float(outside["cash_mean"]) == 0
     assert float(outside["gap_ci_lower"]) == pytest.approx(4 / 3)
     assert float(outside["gap_ci_upper"]) == pytest.approx(2.)
+    assert float(outside["leave_one_out_min_gap"]) == pytest.approx(4 / 3)
+    assert float(outside["leave_one_out_max_gap"]) == pytest.approx(2.)
+    pairs = [row for row in _read_csv(output / "training_seed_pairs.csv") if row["scope"] == "out_of_support"]
+    assert [row["training_seed"] for row in pairs] == ["43", "44"]
+    assert [float(row["gap"]) for row in pairs] == pytest.approx([4 / 3, 2.])
+    assert int(rows["sigma_above_support", "mean_reward"]["n_regimes"]) == 2
+    assert ("sigma_below_support", "mean_reward") not in rows
     change = rows["out_of_support", "reward_change_from_nominal"]
     assert float(change["mean_gap"]) == pytest.approx(5 / 3 - 2.5)
     assert int(change["seeds_negative"]) == 2
@@ -528,6 +535,9 @@ def test_snapshot_interaction_uses_same_seed_and_propagates_probe_metrics(tmp_pa
     assert float(row["mean_gap"]) == 4
     for field in ("history_minus_snapshot_gap", "interaction_ci_lower", "interaction_ci_upper"):
         assert float(row[field]) == 1
+    pairs = [r for r in _read_csv(output / "training_seed_pairs.csv") if r["scope"] == "nominal"]
+    assert [float(r["snapshot_gap"]) for r in pairs] == [2., 3., 4.]
+    assert [float(r["history_minus_snapshot_gap"]) for r in pairs] == [1., 1., 1.]
     row = rows["out_of_support", "history_action_change_fraction"]
     assert float(row["domain_randomized_mean"]) == pytest.approx(.4)
     assert row["periodic_mean"] == row["cash_mean"] == ""

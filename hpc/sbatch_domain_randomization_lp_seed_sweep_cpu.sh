@@ -15,6 +15,10 @@ if [[ ! -f "$PROJECT_DIR/hpc/run_domain_randomization_lp.sh" ]]; then
   echo "No LP launcher in $PROJECT_DIR. Set SAIFE_PROJECT_DIR to the checkout root." >&2
   exit 1
 fi
-SEEDS=(43 44 45 46 47 48 49 50 51 52)
-SEED=${SEEDS[$SLURM_ARRAY_TASK_ID]}
+SEED_START=${SEED_START:-43}
+if [[ ! "$SEED_START" =~ ^[0-9]{1,10}$ ]] || (( 10#$SEED_START + SLURM_ARRAY_TASK_ID >= 2**32 )); then
+  echo "SEED_START plus the array index must be an unsigned 32-bit integer." >&2
+  exit 1
+fi
+SEED=$((10#$SEED_START + SLURM_ARRAY_TASK_ID))
 source "$PROJECT_DIR/hpc/run_domain_randomization_lp.sh" seed_sweep

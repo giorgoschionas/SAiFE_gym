@@ -214,6 +214,49 @@ def test_sweep_preserves_seed_mapping_and_submission_overrides(cluster, task_id,
     assert cache.is_dir()
 
 
+def test_replication_uses_new_seed_block_and_same_transfer_defaults(cluster):
+    *_, run = cluster
+    result, calls = run(JOBS[2], {
+        "DR_PROFILE": "transfer", "SEED_START": "143", "SLURM_ARRAY_TASK_ID": "9",
+        "EVALUATION_SEED": "4000042",
+    })
+    assert result.returncode == 0, result.stderr
+    assert option(calls[0], "--seed") == "152"
+    assert option(calls[0], "--evaluation-seed") == "4000042"
+    assert option(calls[0], "--output-dir").endswith("/seed_sweep/1234/seed_152")
+
+
+def test_replay_requires_complete_pairs_and_uses_allocated_workers(cluster):
+    project, _, _, _, run = cluster
+    script = "sbatch_replay_domain_randomized_seed_sweep.sh"
+    (project / "experiments/domain_randomization_rl/evaluate_domain_randomization_lp_agents.py").touch()
+    options = {"INPUT_DIR": "matched pairs", "SLURM_CPUS_PER_TASK": 3}
+    for seed in [43, 44]:
+        directory = project / "matched pairs" / f"seed_{seed}" / "run_001"
+        directory.mkdir(parents=True)
+        result, calls = run(script, options, staged=True)
+        assert result.returncode != 0 and not calls
+        (directory / "evaluation_grid.csv").write_text("completed")
+    result, calls = run(script, options, staged=True)
+    assert result.returncode == 0, result.stderr
+    command, = calls
+    assert option(command, "--workers") == "3"
+    assert command["env"]["OMP_NUM_THREADS"] == "1"
+    assert option(command, "--episode-offset") == "20"
+    assert option(command, "--output-dir") == "matched pairs/replay/1234"
+    for arg in ("--saved-grid", "--decompose-history", "matched pairs/seed_43/run_001",
+                "matched pairs/seed_44/run_001", "nominal_ppo", "domain_randomized_ppo"):
+        assert arg in command["args"]
+
+
+@pytest.mark.parametrize("start", ["-1", "1.5", "1+2", "4294967295", "99999999999999999999"])
+def test_invalid_replication_seed_does_not_launch_python(cluster, start):
+    *_, run = cluster
+    result, calls = run(JOBS[2], {"SLURM_ARRAY_TASK_ID": "1", "SEED_START": start})
+    assert result.returncode != 0 and "SEED_START" in result.stderr
+    assert not calls
+
+
 def test_smoke_output_and_existing_aggregation_input_can_be_overridden(cluster):
     _, _, _, _, run = cluster
     result, calls = run(JOBS[0], {"OUTPUT_DIR": "custom smoke"})

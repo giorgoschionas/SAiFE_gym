@@ -620,26 +620,38 @@ def aggregate_behavior_diagnostics(
     return rows
 
 
-def transfer_measurements(runs: list[SeedRun]) -> dict:
-    """Reduce fixed cells within each policy and seed before pairing the policies."""
-    config = runs[0].config
-    domains = sorted((group, sigma, rate) for group, policy, sigma, rate in runs[0].rows_by_key
-                     if policy == "nominal_ppo")
+def market_groups(config, domains, *, crossed_grid):
+    """Keep both directions of a volatility shift visible, including the corners."""
     # Legacy grids can label the same coordinate twice. Prefer the first
     # (in-distribution) occurrence as the single reference for both policies.
     anchor = (config.get("nominal_sigma"), config.get("nominal_arrival_rate"))
     nominal = [i for i, domain in enumerate(domains) if domain[1:] == anchor][:1]
-    crossed_grid = config.get("evaluation_grid_version", 1) == EVALUATION_GRID_VERSION
     groups = {"nominal": nominal}
-    for index, (group, _, _) in enumerate(domains):
+    for index, (group, sigma, _) in enumerate(domains):
         groups.setdefault(group, []).append(index)
         # Only the crossed grid validates the labels against training support.
         if not crossed_grid:
             continue
         if group != "in_distribution":
             groups.setdefault("out_of_support", []).append(index)
+            low, high = config["train_sigma_range"]
+            if sigma < low:
+                groups.setdefault("sigma_below_support", []).append(index)
+            elif sigma > high:
+                groups.setdefault("sigma_above_support", []).append(index)
         elif nominal and index not in nominal:
             groups.setdefault("in_support_non_nominal", []).append(index)
+    return groups
+
+
+def transfer_measurements(runs: list[SeedRun]) -> dict:
+    """Reduce fixed cells within each policy and seed before pairing the policies."""
+    config = runs[0].config
+    domains = sorted((group, sigma, rate) for group, policy, sigma, rate in runs[0].rows_by_key
+                     if policy == "nominal_ppo")
+    crossed_grid = config.get("evaluation_grid_version", 1) == EVALUATION_GRID_VERSION
+    groups = market_groups(config, domains, crossed_grid=crossed_grid)
+    nominal = groups["nominal"]
 
     def policy_values(field, *, baselines=False):
         policies = ("domain_randomized_ppo", "nominal_ppo")
@@ -719,35 +731,47 @@ def validate_snapshot_control(runs: list[SeedRun], controls: list[SeedRun]) -> N
         raise ValueError("snapshot control must match the experiment except for observations")
 
 
+def paired_statistics(scores, bootstrap_indices, confidence_level, protocol):
+    randomized, fixed = scores["domain_randomized_ppo"], scores["nominal_ppo"]
+    gaps = randomized - fixed
+    stats = summarize_seed_values(gaps, bootstrap_indices, confidence_level)
+    omit_one = (gaps.sum() - gaps) / (len(gaps) - 1)
+    return {
+        "n_training_seeds": len(gaps),
+        "seed_protocol": protocol,
+        "interval_scope": "fixed_evaluation_paths" if protocol == "paired" else "descriptive_only",
+        "domain_randomized_mean": float(randomized.mean()),
+        "nominal_mean": float(fixed.mean()),
+        "mean_gap": stats["mean_across_training_seeds"],
+        "confidence_level": confidence_level,
+        "gap_ci_lower": stats["training_seed_confidence_interval_lower"],
+        "gap_ci_upper": stats["training_seed_confidence_interval_upper"],
+        "leave_one_out_min_gap": float(omit_one.min()),
+        "leave_one_out_max_gap": float(omit_one.max()),
+        "seeds_positive": int(np.count_nonzero(gaps > 0)),
+        "seeds_tied": int(np.count_nonzero(gaps == 0)),
+        "seeds_negative": int(np.count_nonzero(gaps < 0)),
+    }
+
+
 def aggregate_transfer(
     runs: list[SeedRun], bootstrap_indices: np.ndarray, confidence_level: float,
     controls: Optional[list[SeedRun]] = None,
-) -> list[dict]:
+) -> tuple[list[dict], list[dict]]:
     snapshot = transfer_measurements(controls) if controls else {}
     protocol = runs[0].config.get("seed_protocol", "legacy")
     rows = []
+    pairs = []
     for (group, name), (size, scores) in transfer_measurements(runs).items():
         randomized, fixed = scores["domain_randomized_ppo"], scores["nominal_ppo"]
         gaps = randomized - fixed
-        stats = summarize_seed_values(gaps, bootstrap_indices, confidence_level)
         row = {
             "scope": group,
             "metric": name,
             "n_regimes": size,
-            "n_training_seeds": len(runs),
-            "seed_protocol": protocol,
-            "interval_scope": "fixed_evaluation_paths" if protocol == "paired" else "descriptive_only",
-            "domain_randomized_mean": float(randomized.mean()),
-            "nominal_mean": float(fixed.mean()),
+            **paired_statistics(scores, bootstrap_indices, confidence_level, protocol),
             "periodic_mean": float(scores["periodic_rebalance"].mean()) if "periodic_rebalance" in scores else "",
             "cash_mean": float(scores["cash"].mean()) if "cash" in scores else "",
-            "mean_gap": stats["mean_across_training_seeds"],
-            "confidence_level": confidence_level,
-            "gap_ci_lower": stats["training_seed_confidence_interval_lower"],
-            "gap_ci_upper": stats["training_seed_confidence_interval_upper"],
-            "seeds_positive": int(np.count_nonzero(gaps > 0)),
-            "seeds_tied": int(np.count_nonzero(gaps == 0)),
-            "seeds_negative": int(np.count_nonzero(gaps < 0)),
         }
         if (group, name) in snapshot:
             _, control = snapshot[group, name]
@@ -762,8 +786,18 @@ def aggregate_transfer(
                 interaction_ci_lower=interaction["training_seed_confidence_interval_lower"],
                 interaction_ci_upper=interaction["training_seed_confidence_interval_upper"],
             )
+        if name == "mean_reward":
+            for i, run in enumerate(runs):
+                pair = {
+                    "scope": group, "training_seed": run.training_seed, "n_regimes": size,
+                    "nominal_reward": fixed[i], "domain_randomized_reward": randomized[i],
+                    "gap": gaps[i],
+                }
+                if controls:
+                    pair.update(snapshot_gap=control_gaps[i], history_minus_snapshot_gap=gaps[i] - control_gaps[i])
+                pairs.append(pair)
         rows.append(row)
-    return rows
+    return rows, pairs
 
 
 def aggregate_set_summaries(
@@ -862,7 +896,7 @@ def aggregate_seed_sweep(args: argparse.Namespace) -> Path:
         bootstrap_indices,
         args.confidence_level,
     )
-    transfer_rows = aggregate_transfer(runs, bootstrap_indices, args.confidence_level, controls)
+    transfer_rows, pairs = aggregate_transfer(runs, bootstrap_indices, args.confidence_level, controls)
     summary = {
         "summary_scope": "training_seed_aggregate",
         "seed_protocol": transfer_rows[0]["seed_protocol"],
@@ -898,6 +932,7 @@ def aggregate_seed_sweep(args: argparse.Namespace) -> Path:
     save_csv(output_dir / "training_seed_gap_summary.csv", gap_rows)
     save_csv(output_dir / "training_seed_behavior_summary.csv", behavior_rows)
     save_csv(output_dir / "training_seed_transfer_summary.csv", transfer_rows)
+    save_csv(output_dir / "training_seed_pairs.csv", pairs)
     save_json(output_dir / "training_seed_summary.json", summary)
     (output_dir / "training_seed_report.md").write_text(report, encoding="utf-8")
     return output_dir

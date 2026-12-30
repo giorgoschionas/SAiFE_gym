@@ -3,6 +3,7 @@
 from argparse import Namespace
 import csv
 import json
+from pathlib import Path
 import sys
 
 import numpy as np
@@ -349,9 +350,11 @@ def test_saved_history_resolution_and_seed_schedule_round_trip(tmp_path):
         evaluation.load_config(tmp_path)
 
 
-@pytest.mark.parametrize("normalized,legacy", [(True, False), (False, False), (True, True)])
+@pytest.mark.parametrize("normalized,legacy,decompose", [
+    (True, False, False), (False, False, False), (True, True, False), (True, False, True),
+])
 def test_untrained_checkpoint_loads_with_matching_history_and_action_grid(
-    tmp_path, normalized, legacy, monkeypatch,
+    tmp_path, normalized, legacy, decompose, monkeypatch,
 ):
     monkeypatch.setattr(training.PPO, "learn", lambda *a, **kw: pytest.fail("must not learn"))
     if legacy:
@@ -385,7 +388,7 @@ def test_untrained_checkpoint_loads_with_matching_history_and_action_grid(
         "--arrival-rate-values", str(params.arrival_rate), "--bootstrap-resamples", "10", "--no-plots",
     ]
     if not legacy:
-        argv.append("--ablate-history")
+        argv.append("--decompose-history" if decompose else "--ablate-history")
     cli = evaluation.parse_args(argv)
     _, jobs = evaluation.build_jobs(cli)
     job, _ = jobs
@@ -403,6 +406,11 @@ def test_untrained_checkpoint_loads_with_matching_history_and_action_grid(
         assert saved["history_reward_effect"] == pytest.approx(
             saved[evaluation.REWARD] - saved["neutral_history_reward"],
         )
+    if decompose:
+        for label in evaluation.SIGNAL_OUTCOMES:
+            assert saved[f"volatility_{label}_effect"] + saved[f"flow_{label}_effect"] == pytest.approx(
+                saved[f"history_{label}_effect"],
+            )
     with (cli.output_dir / "paired_policy_summary.csv").open() as handle:
         pair, = csv.DictReader(handle)
     metrics = ["reward_gap", "pnl_gap", "same_state_action_disagreement_fraction",
@@ -415,18 +423,112 @@ def test_untrained_checkpoint_loads_with_matching_history_and_action_grid(
         assert int(pair["n_independent_episodes"]) == args.n_eval_episodes
         metrics.extend(["reward_gap_ci_upper", "reward_gap_ci_lower"])
         metrics.extend(["history_reward_gap_effect", "history_pnl_gap_effect", "neutral_history_reward_gap"])
+    if decompose:
+        metrics.extend(f"{signal}_{label}_gap_effect" for signal in ("flow", "volatility")
+                       for label in evaluation.SIGNAL_OUTCOMES)
     for name in metrics:
         assert float(pair[name]) == 0
     assert evaluation.main([*argv, "--resume"]) == 0
     if not legacy:
         with pytest.raises(ValueError, match="same policies"):
             evaluation.main([*argv[:-1], "--resume"])
+    if decompose:
+        with pytest.raises(ValueError, match="same policies"):
+            evaluation.main([*argv[:-1], "--ablate-history", "--resume"])
+        checkpoint = Path(job["episode_path"])
+        rows = evaluation.read_episode_checkpoint(job)
+        rows[0]["flow_only_reward"] = float("nan")
+        evaluation.write_csv(checkpoint, rows)
+        with pytest.raises(ValueError, match="flow_only_reward"):
+            evaluation.read_episode_checkpoint(job)
     artifact = "nominal_vecnormalize.pkl" if normalized else "domain_randomized_ppo.zip"
     (source / artifact).write_bytes(b"changed")
     with pytest.raises(ValueError, match="unchanged PPO"):
         evaluation.main([*argv, "--resume"])
     assert model.num_timesteps == 0
     vec.close()
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("volatility_only", [8., 0.]), ("flow_only", [0., 9.]),
+])
+def test_single_signal_masks_only_other_signal_without_mutating_observations(mode, expected):
+    class Echo:
+        def predict(self, observation, deterministic):
+            assert deterministic
+            return observation, None
+
+    args = settings(1, "--profile", "transfer")
+    policy = evaluation.SingleSignalPolicy(Echo(), args, evaluation.SINGLE_SIGNALS[mode])
+    observations = np.arange(10, dtype=np.float32)[None, :]
+    masked, _ = policy.predict(observations, deterministic=True)
+    np.testing.assert_array_equal(masked[0], [*range(8), *expected])
+    np.testing.assert_array_equal(observations[0], np.arange(10))
+
+
+def test_signal_contributions_split_interaction_and_pair_before_resampling():
+    def batch(base, scale):
+        row = {}
+        for label, field in evaluation.SIGNAL_OUTCOMES.items():
+            row[field] = base + 14 * scale
+            row[f"neutral_history_{label}"] = base
+            row[f"volatility_only_{label}"] = base + 2 * scale
+            row[f"flow_only_{label}"] = base + 6 * scale
+        return row
+    randomized = [batch(base, 3) for base in (-100, 4, 90)]
+    nominal = [batch(base, 1) for base in (35, 101, 13)]
+    indices = np.random.default_rng(42).integers(3, size=(100, 3))
+    result = {}
+    evaluation.add_replay_effects(result, randomized, indices, peer=nominal)
+    assert result["reward_gap_ci_lower"] < 0 < result["reward_gap_ci_upper"]
+    for suffix in ("", "_ci_lower", "_ci_upper"):
+        # Interaction of six per unit scale is shared equally.
+        assert result["history_reward_gap_effect" + suffix] == 28
+        assert result["volatility_reward_gap_effect" + suffix] == 10
+        assert result["flow_reward_gap_effect" + suffix] == 18
+
+
+def test_replay_groups_match_policies_before_resampling_training_seeds():
+    rows = []
+    for seed, change in [(43, 3), (44, -1), (45, 1)]:
+        for policy in evaluation.PEERS:
+            for sigma, rate, scale, group in [
+                (.04, 300., 100, "in_distribution"),
+                (.005, 300., -3, "sigma_only_stress"),
+                (.005, 500., 1, "stress"),
+                (.08, 500., 4, "stress"),
+                (.04, 500., 2, "arrival_only_stress"),
+            ]:
+                row = dict(n_steps=1000, policy=policy, sigma=sigma, arrival_rate=rate,
+                           source_training_seed=seed, evaluation_set=group)
+                base = 100 * seed
+                gap = scale * change if policy == "domain_randomized_ppo" else 0
+                for label, field in evaluation.SIGNAL_OUTCOMES.items():
+                    row[field] = base + gap
+                    row[f"neutral_history_{label}"] = base
+                    row[f"history_{label}_effect"] = gap
+                    for signal, fraction in (("volatility", .75), ("flow", .25)):
+                        row[f"{signal}_only_{label}"] = base + gap * fraction
+                        row[f"{signal}_{label}_effect"] = gap * fraction
+                rows.append(row)
+    config = vars(settings(1, "--profile", "transfer"))
+    stats = evaluation.aggregate_replays(rows[::-1], config, 1000, 42)
+    summary = {(r["scope"], r["metric"]): r for r in stats}
+    outside = summary["out_of_support", "reward"]
+    assert outside["n_training_seeds"] == 3 and outside["n_regimes"] == 4
+    assert outside["mean_gap"] == 1
+    assert outside["leave_one_out_min_gap"] == 0
+    assert outside["leave_one_out_max_gap"] == 2
+    assert outside["interval_scope"] == "fixed_evaluation_paths"
+    assert summary["out_of_support", "volatility_reward_effect"]["mean_gap"] == .75
+    assert summary["sigma_below_support", "reward"]["mean_gap"] == -1
+    assert summary["sigma_above_support", "reward"]["mean_gap"] == 4
+    assert summary["arrival_only_stress", "reward"]["mean_gap"] == 2
+    assert summary["nominal", "reward"]["mean_gap"] == 100
+    with pytest.raises(ValueError, match="same grid"):
+        evaluation.aggregate_replays(rows[1:], config, 1000, 42)
+    with pytest.raises(ValueError, match="duplicate policy replay"):
+        evaluation.aggregate_replays(rows + rows[:1], config, 1000, 42)
 
 
 def test_matched_history_effects_are_formed_before_batch_resampling(monkeypatch):

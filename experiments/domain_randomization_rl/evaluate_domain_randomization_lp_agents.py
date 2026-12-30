@@ -33,6 +33,9 @@ if str(ROOT) not in sys.path:
 from experiments.domain_randomization_rl.evaluation_grid import (
     EPISODES_PER_REGIME, configured_evaluation_grid, episode_seed_stride, regime_seed_offset,
 )
+from experiments.domain_randomization_rl.aggregate_domain_randomized_seed_sweep import (
+    make_bootstrap_indices, market_groups, paired_statistics,
+)
 from experiments.domain_randomization_rl.policy_behavior_diagnostics import (
     ACTION_PROBE_COLUMNS, BEHAVIOR_DIAGNOSTIC_COLUMNS, PEER_PROBE_COLUMNS, validate_action_probes,
 )
@@ -48,6 +51,15 @@ POLICIES = ("periodic_rebalance", "nominal_ppo", "domain_randomized_ppo")
 PEERS = {"nominal_ppo": "domain_randomized_ppo", "domain_randomized_ppo": "nominal_ppo"}
 REWARD = "mean_running_inventory_objective"
 OUTCOMES = {"reward": REWARD, "pnl": "mean_pnl_per_path"}
+SIGNAL_OUTCOMES = {
+    **OUTCOMES,
+    "active_width": "mean_active_range_width_ticks",
+    "hold_fraction": "agent_hold_decision_fraction",
+}
+SINGLE_SIGNALS = {
+    "volatility_only": "realized_volatility_deviation",
+    "flow_only": "quiet_side_flow_deviation",
+}
 METRICS = (REWARD, *BEHAVIOR_DIAGNOSTIC_COLUMNS)
 REQUIRED_CONFIG = {
     "n_steps", "terminal_time", "decision_stride", "num_trajectories",
@@ -71,10 +83,14 @@ def parse_args(argv=None):
         "--ablate-history", action="store_true",
         help="Also replay saved market_history policies with the two history inputs set to zero.",
     )
-    parser.add_argument("--sigma-values", type=float, nargs="+",
-                        default=[.03, .045, .065, .08])
-    parser.add_argument("--arrival-rate-values", type=float, nargs="+",
-                        default=[300., 450., 600., 800., 1000.])
+    parser.add_argument(
+        "--decompose-history", action="store_true",
+        help="Include the neutral replay and both single-signal replays to separate volatility and flow.",
+    )
+    parser.add_argument("--saved-grid", action="store_true",
+                        help="Replay every coordinate in the saved crossed evaluation grid.")
+    parser.add_argument("--sigma-values", type=float, nargs="+")
+    parser.add_argument("--arrival-rate-values", type=float, nargs="+")
     parser.add_argument("--n-steps-values", type=int, nargs="+",
                         help="Defaults to the source resolution; intervals scale automatically.")
     parser.add_argument("--n-eval-episodes", type=int)
@@ -90,7 +106,14 @@ def parse_args(argv=None):
                         help="Use original full-tick accounting and state snapshots.")
     parser.add_argument("--resume", action="store_true",
                         help="Continue the same sweep from its completed episode checkpoints.")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.saved_grid:
+        if args.sigma_values or args.arrival_rate_values:
+            parser.error("--saved-grid cannot be combined with explicit market axes")
+    else:
+        args.sigma_values = args.sigma_values or [.03, .045, .065, .08]
+        args.arrival_rate_values = args.arrival_rate_values or [300., 450., 600., 800., 1000.]
+    return args
 
 
 def load_config(run_dir):
@@ -205,6 +228,24 @@ def write_csv(path, rows):
     temporary.replace(path)
 
 
+def replay_outcomes(job):
+    return SIGNAL_OUTCOMES if job.get("decompose_history") else OUTCOMES
+
+
+class SingleSignalPolicy:
+    """Keep the original snapshot and just one of the two market signals."""
+
+    def __init__(self, model, args, keep):
+        self.model = model
+        layout = training.policy_observation_keys(args)
+        self.muted = [layout.index(name) for name in training.HISTORY_FEATURES if name != keep]
+
+    def predict(self, observation, deterministic):
+        masked = observation.copy()
+        masked[:, self.muted] = 0
+        return self.model.predict(masked, deterministic=deterministic)
+
+
 def read_episode_checkpoint(job):
     path = Path(job["episode_path"])
     if not path.exists():
@@ -243,10 +284,18 @@ def read_episode_checkpoint(job):
             if not all(np.isfinite(row.get(metric, np.nan)) for metric in METRICS):
                 raise ValueError(f"non-finite or missing checkpoint metrics in {path}")
             if job.get("ablate_history"):
-                for label in OUTCOMES:
-                    value = row.get(f"neutral_history_{label}")
-                    if not isinstance(value, float) or not np.isfinite(value):
-                        raise ValueError(f"missing or invalid neutral history {label} in {path}")
+                variants = ["neutral_history"]
+                if job.get("decompose_history"):
+                    variants.extend(SINGLE_SIGNALS)
+                for label, field in replay_outcomes(job).items():
+                    for column in [field, *(f"{v}_{label}" for v in variants)]:
+                        value = row.get(column)
+                        if not isinstance(value, float) or not np.isfinite(value):
+                            raise ValueError(f"missing or invalid {column} in {path}")
+                        if label == "hold_fraction" and not 0 <= value <= 1:
+                            raise ValueError(f"invalid hold fraction in {path}")
+                        if label == "active_width" and value < 0:
+                            raise ValueError(f"invalid active width in {path}")
             if job["policy"] in PEERS:
                 validate_action_probes(
                     row, peer=bool(job.get("peer_policy")),
@@ -285,6 +334,41 @@ def add_interval(result, name, values, indices):
     result[f"{name}_ci_upper"] = float(upper)
 
 
+def add_replay_effects(result, rows, indices, *, peer=None):
+    """Form all contrasts on matched batches before resampling.
+
+    The two marginal contributions average over both orders of restoring the
+    signals. Their sum equals the effect of restoring the full history.
+    """
+    def values(column):
+        data = np.array([row[column] for row in rows], dtype=float)
+        if peer is not None:
+            data -= np.array([row[column] for row in peer])
+        return data
+
+    separate = "volatility_only_reward" in rows[0]
+    for label, field in (SIGNAL_OUTCOMES if separate else OUTCOMES).items():
+        name = f"{label}_gap" if peer is not None else label
+        ordinary = values(field)
+        if peer is not None:
+            add_interval(result, name, ordinary, indices)
+        neutral = f"neutral_history_{label}"
+        if neutral not in rows[0]:
+            continue
+        muted = values(neutral)
+        add_interval(result, f"neutral_history_{name}", muted, indices)
+        add_interval(result, f"history_{name}_effect", ordinary - muted, indices)
+        if separate:
+            volatility = values(f"volatility_only_{label}")
+            flow = values(f"flow_only_{label}")
+            add_interval(result, f"volatility_only_{name}", volatility, indices)
+            add_interval(result, f"flow_only_{name}", flow, indices)
+            add_interval(result, f"volatility_{name}_effect",
+                         ((volatility - muted) + (ordinary - flow)) / 2, indices)
+            add_interval(result, f"flow_{name}_effect",
+                         ((flow - muted) + (ordinary - volatility)) / 2, indices)
+
+
 def summarize_episodes(rows, resamples, bootstrap_seed):
     result = {key: rows[0][key] for key in (
         "policy", "source_training_seed", "source_run_dir", "evaluation_set",
@@ -296,12 +380,10 @@ def summarize_episodes(rows, resamples, bootstrap_seed):
     metrics = [*METRICS, *(name for name in ACTION_PROBE_COLUMNS if rows[0].get(name, "") != "")]
     for metric in metrics:
         add_interval(result, metric, np.array([row[metric] for row in rows]), indices)
-    for label, field in OUTCOMES.items():
-        neutral = f"neutral_history_{label}"
-        if neutral in rows[0]:
-            add_interval(result, neutral, np.array([row[neutral] for row in rows]), indices)
-            effects = np.array([row[field] - row[neutral] for row in rows])
-            add_interval(result, f"history_{label}_effect", effects, indices)
+    if "volatility_only_reward" in rows[0]:
+        add_interval(result, "agent_hold_decision_fraction",
+                     np.array([row["agent_hold_decision_fraction"] for row in rows]), indices)
+    add_replay_effects(result, rows, indices)
     means = np.array([row[REWARD] for row in rows])
     variances = np.array([row["evaluation_path_std_running_inventory_objective"]**2 for row in rows])
     result["evaluation_path_std_running_inventory_objective"] = float(np.sqrt(
@@ -335,17 +417,61 @@ def paired_policy_summary(jobs):
             "n_steps", "decision_stride", "regime_seed", "episode_offset", "num_trajectories",
         )}
         indices = episode_resamples(result, randomized, job["bootstrap_resamples"], job["bootstrap_seed"])
-        for label, metric in OUTCOMES.items():
-            gaps = np.array([a[metric] - b[metric] for a, b in zip(randomized, nominal)])
-            add_interval(result, f"{label}_gap", gaps, indices)
-            if job.get("ablate_history"):
-                neutral = f"neutral_history_{label}"
-                muted = np.array([a[neutral] - b[neutral] for a, b in zip(randomized, nominal)])
-                add_interval(result, f"{neutral}_gap", muted, indices)
-                add_interval(result, f"history_{label}_gap_effect", gaps - muted, indices)
+        add_replay_effects(result, randomized, indices, peer=nominal)
         for metric in PEER_PROBE_COLUMNS:
             result[metric] = float(np.mean([row[metric] for row in randomized + nominal]))
         results.append(result)
+    return results
+
+
+def aggregate_replays(summaries, config, resamples, bootstrap_seed):
+    """Compare independently trained pairs, keeping matched evaluation batches fixed."""
+    data = {}
+    for row in summaries:
+        if row["policy"] not in PEERS:
+            continue
+        market = (row["evaluation_set"], row["sigma"], row["arrival_rate"])
+        key = (row["n_steps"], row["source_training_seed"], row["policy"], market)
+        if key in data:
+            raise ValueError(f"duplicate policy replay: {key}")
+        data[key] = row
+    seeds = sorted({key[1] for key in data})
+    if len(seeds) < 2 or {key[2] for key in data} != set(PEERS):
+        return []
+    markets = sorted({key[3] for key in data})
+    resolutions = sorted({key[0] for key in data})
+    if len(data) != len(seeds) * len(PEERS) * len(markets) * len(resolutions):
+        raise ValueError("each replayed training seed needs both policies on the same grid")
+    groups = market_groups(config, markets, crossed_grid=True)
+    indices = make_bootstrap_indices(len(seeds), resamples, bootstrap_seed)
+    sample = next(iter(data.values()))
+    separate = "volatility_only_reward" in sample
+    columns = {}
+    for label, field in (SIGNAL_OUTCOMES if separate else OUTCOMES).items():
+        columns[label] = field
+        if "neutral_history_reward" in sample:
+            for name in (f"neutral_history_{label}", f"history_{label}_effect"):
+                columns[name] = name
+        if separate:
+            for signal in ("volatility", "flow"):
+                for name in (f"{signal}_only_{label}", f"{signal}_{label}_effect"):
+                    columns[name] = name
+    results = []
+    for steps in resolutions:
+        for label, field in columns.items():
+            values = {
+                policy: np.array([
+                    [data[steps, seed, policy, market][field] for market in markets]
+                    for seed in seeds
+                ]) for policy in PEERS
+            }
+            for scope, members in groups.items():
+                if members:
+                    scores = {p: matrix[:, members].mean(axis=1) for p, matrix in values.items()}
+                    results.append({
+                        "n_steps": steps, "scope": scope, "metric": label, "n_regimes": len(members),
+                        **paired_statistics(scores, indices, .95, config.get("seed_protocol", "legacy")),
+                    })
     return results
 
 
@@ -417,8 +543,16 @@ def evaluate_job(job):
                         policy, model, normalizer, params, job["evaluation_set"], args, seed,
                         env_factory=env_factory, neutral_history=True,
                     )
-                    for label, field in OUTCOMES.items():
+                    for label, field in replay_outcomes(job).items():
                         row[f"neutral_history_{label}"] = neutral[field]
+                    if job.get("decompose_history"):
+                        for variant, keep in SINGLE_SIGNALS.items():
+                            single = training.evaluate_ppo(
+                                policy, SingleSignalPolicy(model, args, keep), normalizer,
+                                params, job["evaluation_set"], args, seed, env_factory=env_factory,
+                            )
+                            for label, field in SIGNAL_OUTCOMES.items():
+                                row[f"{variant}_{label}"] = single[field]
             row.pop("training_seed")
             row.update(
                 source_training_seed=args.seed if policy != "periodic_rebalance" else "",
@@ -452,20 +586,28 @@ def build_jobs(cli):
         raise ValueError("workers/resamples must be positive and bootstrap seed non-negative")
     if not 0 <= cli.episode_offset < EPISODES_PER_REGIME:
         raise ValueError("episode-offset must be in [0, 1000)")
+    configs = [(path.resolve(), load_config(path)) for path in cli.run_dirs]
+    if cli.saved_grid:
+        config = configs[0][1]
+        if config.get("evaluation_grid_version") != training.EVALUATION_GRID_VERSION:
+            raise ValueError("--saved-grid requires the crossed grid saved by the current trainer")
+        markets = configured_evaluation_grid(config)
+        cli.sigma_values = sorted({sigma for _, sigma, _ in markets})
+        cli.arrival_rate_values = sorted({rate for _, _, rate in markets})
     for name in ("sigma_values", "arrival_rate_values"):
         values = getattr(cli, name)
         if not values or not np.all(np.isfinite(values)) or min(values) < 0 or len(set(values)) != len(values):
             raise ValueError(f"{name} requires unique, finite, non-negative values")
-    configs = [(path.resolve(), load_config(path)) for path in cli.run_dirs]
     if len(set(path for path, _ in configs)) != len(configs):
         raise ValueError("run directories must be unique")
     if len(set(cli.policies)) != len(cli.policies):
         raise ValueError("policies must be unique")
-    if cli.ablate_history and (
+    ablate = cli.ablate_history or cli.decompose_history
+    if ablate and (
         not set(cli.policies).intersection(PEERS)
         or any(c.get("observation_mode") != "market_history" for _, c in configs)
     ):
-        raise ValueError("--ablate-history requires at least one saved market_history PPO policy")
+        raise ValueError("history ablation requires at least one saved market_history PPO policy")
     signatures = [dict(c, seed=None, output_dir=None) for _, c in configs]
     if any(signature != signatures[0] for signature in signatures[1:]):
         raise ValueError("source runs must have matching configurations except seed/output_dir")
@@ -496,7 +638,8 @@ def build_jobs(cli):
                         jobs.append(dict(
                             args=vars(args).copy(), run_dir=str(path), policy=policy,
                             peer_policy=PEERS.get(policy) if PEERS.get(policy) in cli.policies else None,
-                            ablate_history=cli.ablate_history and policy in PEERS,
+                            ablate_history=ablate and policy in PEERS,
+                            **({"decompose_history": True} if cli.decompose_history and policy in PEERS else {}),
                             sigma=sigma, arrival=arrival, evaluation_set=evaluation_set(config, sigma, arrival),
                             regime_seed=seed, episode_offset=cli.episode_offset,
                             bootstrap_resamples=cli.bootstrap_resamples, bootstrap_seed=cli.bootstrap_seed,
@@ -560,6 +703,10 @@ def run_jobs(cli, configs, jobs, argv):
                     runner_path.with_name("train_domain_randomization_lp_agent.py"),
                     runner_path.with_name("fast_lp_evaluation.py"), runner_path.with_name("market_history.py"),
                     runner_path.with_name("evaluation_grid.py"), runner_path.with_name("policy_behavior_diagnostics.py")]
+    source_files.extend([
+        runner_path.with_name("aggregate_domain_randomized_seed_sweep.py"),
+        runner_path.with_name("transfer_report.py"),
+    ])
     source_files += sorted((ROOT / "SAiFE_gym").rglob("*.py"))
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False)
     manifest = dict(
@@ -575,8 +722,10 @@ def run_jobs(cli, configs, jobs, argv):
         git_revision=revision.stdout.strip(), python=platform.python_version(), numpy=np.__version__,
         confidence_intervals=(
             "95% percentile bootstrap over vectorized episodes. Paired policy gaps resample "
-            "matched episode differences. Training seeds remain fixed. Intervals and "
-            "independent counts are omitted for overlapping legacy seed streams."
+            "matched episode differences. Training seeds remain fixed in these summaries. "
+            "Episode intervals and independent counts are omitted for overlapping legacy seed streams. "
+            "training_seed_replay_summary.csv instead resamples training seeds with batches fixed. "
+            "Legacy training-seed intervals are descriptive only."
         ),
         resolution_note="Physical action intervals are preserved. Matching seed numbers across resolutions do not couple identical Brownian paths.",
         jobs=jobs,
@@ -624,6 +773,9 @@ def run_jobs(cli, configs, jobs, argv):
         paired = paired_policy_summary(jobs)
         if paired:
             write_csv(cli.output_dir / "paired_policy_summary.csv", paired)
+            across_seeds = aggregate_replays(summaries, configs[0][1], cli.bootstrap_resamples, cli.bootstrap_seed)
+            if across_seeds:
+                write_csv(cli.output_dir / "training_seed_replay_summary.csv", across_seeds)
     except BaseException as exc:
         manifest.update(status="failed", error=str(exc), completed_jobs=len(summaries))
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")

@@ -18,10 +18,10 @@ and dependencies installed. From the checkout root, first check that both
 models can be trained, saved and evaluated on a compute node.
 
 ```bash
-source hpc/.env
-cd "$SAIFE_PROJECT_DIR"
+if [[ -f hpc/.env ]]; then source hpc/.env; fi
+cd "${SAIFE_PROJECT_DIR:-$PWD}"
 mkdir -p logs
-DR_PROFILE=transfer sbatch hpc/sbatch_domain_randomization_lp_smoke.sh
+DR_PROFILE=transfer sbatch -n 1 hpc/sbatch_domain_randomization_lp_smoke.sh
 ```
 
 The smoke job uses four paths, two decisions, and a 2 × 2 grid. Check for two
@@ -36,13 +36,14 @@ after every array task succeeds.
 base=experiments/results/domain_randomized_ppo/transfer
 sweep=hpc/sbatch_domain_randomization_lp_seed_sweep_cpu.sh
 aggregate=hpc/sbatch_aggregate_domain_randomized_seed_sweep.sh
-history=$(DR_PROFILE=transfer OBSERVATION_MODE=market_history sbatch --parsable "$sweep")
+history=$(DR_PROFILE=transfer OBSERVATION_MODE=market_history sbatch --parsable -n 1 -t 08:00:00 "$sweep")
 history=${history%%;*}
 history_dir="$base/market_history/seed_sweep/$history"
 INPUT_DIR="$history_dir" sbatch --dependency="afterok:$history" "$aggregate"
 ```
 
-The commands assume no exported `OUTPUT_DIR` or other experiment overrides.
+The commands use one CPU per pair on a CPU compute node and assume a clean
+shell with no exported `OUTPUT_DIR` or other experiment overrides.
 Each array uses its Slurm job ID for a fresh directory. The ten tasks train
 seeds 43–52, one model of each type per task. For a single pair use
 `DR_PROFILE=transfer sbatch hpc/sbatch_train_domain_randomization_lp_agent_cpu.sh`.
@@ -54,7 +55,7 @@ from both policies. This costs another ten pairs. The two sweeps use the same
 training seeds, market parameters, action grid, budget and evaluation paths.
 
 ```bash
-snapshot=$(DR_PROFILE=transfer OBSERVATION_MODE=snapshot sbatch --parsable "$sweep")
+snapshot=$(DR_PROFILE=transfer OBSERVATION_MODE=snapshot sbatch --parsable -n 1 -t 08:00:00 "$sweep")
 snapshot=${snapshot%%;*}
 snapshot_dir="$base/snapshot/seed_sweep/$snapshot"
 INPUT_DIR="$history_dir" SNAPSHOT_INPUT_DIR="$snapshot_dir" \
@@ -69,6 +70,42 @@ the nominal policy. The transfer CSV includes both snapshot-policy means so
 you can distinguish improvement in one policy from deterioration in the other.
 The original profile changes several settings together and cannot isolate
 this interaction.
+
+### Replicate with fresh seeds and markets
+
+The following keeps the training distribution, architecture and optimization
+fixed. It tests seeds 143–152 on new evaluation paths, moving the grid closer
+to the training rectangle. All 16 outside coordinates change. Treat this as
+a separate replication because the test markets also change.
+
+```bash
+rep=$(DR_PROFILE=transfer OBSERVATION_MODE=market_history SEED_START=143 EVALUATION_SEED=4000042 \
+  EVAL_IN_DISTRIBUTION_SIGMA_VALUES="0.02 0.04 0.06" \
+  EVAL_IN_DISTRIBUTION_ARRIVAL_RATE_VALUES="200 300 400" \
+  EVAL_STRESS_SIGMA_VALUES="0.0075 0.075" EVAL_STRESS_ARRIVAL_RATE_VALUES="125 475" \
+  sbatch --parsable -n 1 -t 08:00:00 "$sweep")
+rep=${rep%%;*}
+rep_dir="$base/market_history/seed_sweep/$rep"
+INPUT_DIR="$rep_dir" sbatch --dependency="afterok:$rep" "$aggregate"
+```
+
+### Replay both policies with each history signal
+
+To isolate the role of the two inputs in the fitted policies, replay every
+saved pair on the same grid using fresh batches. The job below uses ten CPU
+workers, with the original simulator accounting. It loads the final weights
+and normalization statistics and never runs PPO updates.
+
+```bash
+INPUT_DIR="$history_dir" sbatch --dependency="afterok:$history" \
+  hpc/sbatch_replay_domain_randomized_seed_sweep.sh
+```
+
+For an already completed sweep, set `INPUT_DIR` to its path and omit the
+dependency. Results go into `$INPUT_DIR/replay/<job_id>/`. The defaults use
+batches 20–29. Set `EPISODE_OFFSET` at least as large as the original
+`n_eval_episodes` when you need disjoint paths. For a replication replay
+use `INPUT_DIR="$rep_dir"` and the matching job ID.
 
 ## Experiment design
 
@@ -165,6 +202,7 @@ that policy regardless of the validation scores.
 | `training_domains.csv` | Actual volatility and baseline arrival summaries at the start of each rollout. Expect one unique nominal market and 100 randomized markets by default. |
 | `evaluation_grid.csv` | The four policy scores and behavior in all 25 cells. Compare each action with the other policy on the **same state**, using each policy's own normalizer. Two holds always agree. |
 | `training_seed_report.md` | All four policies' rewards, paired PPO gaps, intervals, seed counts and a grid by market. |
+| `training_seed_pairs.csv` | One reward gap per seed and market group, with matched control gaps when available. Check which seeds support the result. |
 | `training_seed_transfer_summary.csv` | Mean reward, change from the nominal point, worst cell, PnL, fees, gas and behavior by group. The gap is randomized minus nominal, so a positive penalty gap means higher costs for the randomized agent. |
 | `training_seed_behavior_summary.csv` | Per-policy diagnostics in each cell. Use `agent_hold_decision_fraction` to exclude forced holds. |
 
@@ -195,6 +233,14 @@ that includes gains and losses of several gas charges leaves room for a
 meaningful effect in either direction. A narrow interval near zero supports
 a smaller effect on these markets. Check cash and the periodic benchmark
 before attributing economic value to a positive PPO gap.
+
+The outside average can combine large gains in quiet markets with losses
+in volatile ones. Three disjoint groups recover it by weighting each group
+by its cell count. In the transfer grid these are the five cells below the
+training volatility range, six with only arrivals outside, and five above
+the volatility range. The two volatility groups include the corners.
+The leave-one-out range in the report recomputes the outside gap after
+dropping each pair once. It measures sensitivity to individual seeds.
 
 ### If the average rewards are close
 
@@ -244,6 +290,30 @@ portfolio can change.
 This check holds weights fixed. The snapshot control above trains new
 policies without history and answers the separate question of how making
 history available throughout training changes the PPO gap.
+
+Use `--saved-grid` in place of both axis lists for a complete replay of a
+version 2 grid. Use `--decompose-history` to run four versions on each batch.
+The ordinary policy sees both signals. The other versions see neither,
+volatility only, or order flow only. A muted feature is set to its nominal
+reference of zero after the snapshot is normalized. Every version executes
+its own decisions from reset, so subsequent states can diverge.
+
+The volatility contribution is the average gain from adding volatility
+first and adding it after flow. Flow is defined symmetrically. This splits
+any interaction equally so the two contributions add to the effect of
+restoring both signals. It is an attribution under these specific input
+interventions. Muted histories can be unusual given the rest of the state.
+
+With both policies and at least two training seeds, start with
+`training_seed_replay_summary.csv`. For each resolution, market group and
+metric, the evaluator averages cells within seed, pairs policies, and
+resamples training seeds with evaluation batches held fixed. In the
+`out_of_support` rows, compare `reward` with `neutral_history_reward`.
+The gap for `history_reward_effect` is the difference of those two gaps.
+The rows for `volatility_reward_effect` and `flow_reward_effect` attribute
+that difference. The same calculation covers PnL, active width and the
+fraction of actual decision opportunities used to hold. The per-model and
+per-pair summaries still resample batches with the models held fixed.
 
 ### Check the market mechanism
 

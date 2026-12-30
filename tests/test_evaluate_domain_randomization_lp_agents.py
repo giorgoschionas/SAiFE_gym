@@ -72,6 +72,27 @@ def test_evaluation_rejects_mixing_background_levels(run_dir, tmp_path):
         evaluation.build_jobs(cli)
 
 
+def test_saved_grid_restores_nondefault_coordinates_and_seed_blocks(run_dir, tmp_path):
+    with pytest.raises(SystemExit):
+        options(run_dir, tmp_path, "--saved-grid", "--sigma-values", ".04")
+    cli = options(run_dir, tmp_path, "--saved-grid", "--episode-offset", "20")
+    with pytest.raises(ValueError, match="crossed grid"):
+        evaluation.build_jobs(cli)
+    args = training.parse_args([
+        "--profile", "transfer", "--eval-stress-sigma-values", ".0075", ".075",
+        "--eval-stress-arrival-rate-values", "125", "475",
+    ])
+    args.evaluation_grid_version = 2
+    (run_dir / "config.json").write_text(json.dumps(vars(args)))
+    _, jobs = evaluation.build_jobs(cli)
+    assert len(jobs) == 25
+    assert {(j["evaluation_set"], j["sigma"], j["arrival"], j["regime_seed"]) for j in jobs} == {
+        (market.evaluation_set, market.parameters.sigma, market.parameters.arrival_rate,
+         training.evaluation_regime_seed(args, i))
+        for i, market in enumerate(training.evaluation_regimes(args))
+    }
+
+
 def test_grid_preserves_old_seeds_and_is_stable_across_subsets(run_dir, tmp_path):
     cli = options(run_dir, tmp_path)
     config = evaluation.load_config(run_dir)

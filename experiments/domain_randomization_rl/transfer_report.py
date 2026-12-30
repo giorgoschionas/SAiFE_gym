@@ -9,6 +9,8 @@ SCOPES = {
     "sigma_only_stress": "Only volatility outside",
     "arrival_only_stress": "Only arrivals outside",
     "stress": "Joint stress",
+    "sigma_below_support": "Volatility below range, all arrivals",
+    "sigma_above_support": "Volatility above range, all arrivals",
 }
 
 
@@ -56,6 +58,17 @@ def render_report(transfer, gaps, config):
                   "A gap interval spanning zero leaves the direction uncertain. "
                   "Pooled rows overlap their subgroups."])
     outside = data.get(("out_of_support", "mean_reward"))
+    if outside:
+        lines.extend([
+            "",
+            "The rows for volatility below range, only arrivals outside, and volatility above "
+            "range partition the outside markets. The two volatility rows include the corners. "
+            "Treat subgroup and per-market intervals as descriptive.",
+            "",
+            "Leaving out one training pair at a time gives outside-market mean gaps from "
+            f'{outside["leave_one_out_min_gap"]:+.2f} to {outside["leave_one_out_max_gap"]:+.2f}. '
+            "See [individual training pairs](training_seed_pairs.csv).",
+        ])
     gas = config.get("nominal_gas_cost", 0)
     if outside and gas > 0:
         lines.extend([
@@ -161,6 +174,15 @@ def render_report(transfer, gaps, config):
                 f'{row["history_minus_snapshot_gap"]:+.2f} | '
                 f'[{row["interaction_ci_lower"]:+.2f}, {row["interaction_ci_upper"]:+.2f}] |'
             )
+        if outside:
+            lines.extend([
+                "",
+                "Across the outside markets, adding history changed nominal reward from "
+                f'{outside["snapshot_nominal_mean"]:.2f} to {outside["nominal_mean"]:.2f} '
+                f'and randomized reward from {outside["snapshot_domain_randomized_mean"]:.2f} '
+                f'to {outside["domain_randomized_mean"]:.2f}. These comparisons use separately '
+                "trained policies for each observation layout.",
+            ])
     lines.extend([
         "", "[Paired metrics](training_seed_transfer_summary.csv) · "
         "[Market intervals](training_seed_gap_summary.csv) · "
